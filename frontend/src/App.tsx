@@ -13,6 +13,8 @@ import { ResumeBuilderPage } from './pages/student/ResumeBuilderPage';
 import { InterviewPrepPage } from './pages/student/InterviewPrepPage';
 import { LearningHubPage } from './pages/student/LearningHubPage';
 import { CareerProgressPage } from './pages/student/CareerProgressPage';
+import { SkillSwapPage } from './pages/student/SkillSwapPage';
+import { TeamFormationLabPage } from './pages/student/TeamFormationLabPage';
 import { EmployerDashboard } from './pages/employer/EmployerDashboard';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
 import { SupportCenterPage } from './pages/shared/SupportCenterPage';
@@ -41,6 +43,8 @@ export function App() {
             <Route path="/interview" element={<ProtectedRoute allowedRoles={['student', 'admin']}><InterviewPrepPage /></ProtectedRoute>} />
             <Route path="/learning" element={<ProtectedRoute allowedRoles={['student', 'admin']}><LearningHubPage /></ProtectedRoute>} />
             <Route path="/career-progress" element={<ProtectedRoute allowedRoles={['student', 'admin']}><CareerProgressPage /></ProtectedRoute>} />
+            <Route path="/skill-swap" element={<ProtectedRoute allowedRoles={['student', 'admin']}><SkillSwapPage /></ProtectedRoute>} />
+            <Route path="/team-lab" element={<ProtectedRoute allowedRoles={['student', 'admin']}><TeamFormationLabPage /></ProtectedRoute>} />
 
             {/* Employer Route */}
             <Route path="/employer" element={<ProtectedRoute allowedRoles={['employer', 'admin']}><EmployerDashboard /></ProtectedRoute>} />

@@ -10,8 +10,10 @@ import {
   FileText,
   FolderGit2,
   MessageSquare,
+  Repeat,
   Sparkles,
   TrendingUp,
+  Users,
   X,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/DashboardLayout';
@@ -141,6 +143,8 @@ export const StudentDashboard: React.FC = () => {
     { title: 'Job Matches', desc: `${data?.jobs_applied ?? 0} active applications`, to: '/jobs', icon: Briefcase, color: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300' },
     { title: 'My Resume', desc: 'Templates, AI audit & PDF export', to: '/resume', icon: FileText, color: 'bg-amber-50 text-amber-600 dark:bg-amber-950 dark:text-amber-300' },
     { title: 'Interview Preparation', desc: 'Technical, HR & mock drills', to: '/interview', icon: MessageSquare, color: 'bg-purple-50 text-purple-600 dark:bg-purple-950 dark:text-purple-300' },
+    { title: 'Skill Swap Market', desc: `${user?.student_profile?.learning_credits ?? 0} verified credits • Peer exchange`, to: '/skill-swap', icon: Repeat, color: 'bg-teal-50 text-[#0D9488] dark:bg-teal-950 dark:text-[#22D3EE]' },
+    { title: 'AI Team Formation Lab', desc: 'Form balanced project squads', to: '/team-lab', icon: Users, color: 'bg-sky-50 text-sky-600 dark:bg-sky-950 dark:text-sky-300' },
     { title: 'Career Progress', desc: 'Readiness charts & milestones', to: '/career-progress', icon: TrendingUp, color: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950 dark:text-cyan-300' },
   ];
 

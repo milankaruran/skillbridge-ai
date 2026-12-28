@@ -18,6 +18,10 @@ interface StandaloneDB {
   interviewSessions: any[];
   tickets: any[];
   notifications: any[];
+  swapListings?: any[];
+  swapExchanges?: any[];
+  creditTransactions?: any[];
+  projectTeams?: any[];
   nextId: number;
 }
 
@@ -212,6 +216,13 @@ function createInitialDB(): StandaloneDB {
     interviewSessions: [{ id: 1, user_id: 1, category: 'Python', mode: 'practice', questions_answered: 2, correct_count: 2, score: 100, feedback: 'Great Python fundamentals!' }],
     tickets: [{ id: 1, user_id: 1, category: 'Course Issues', subject: 'How to view demo certificate?', description: 'Where can I find my course certificate code?', status: 'resolved', priority: 'normal', admin_reply: 'Your certificate code appears directly on the completed course card in Learning Hub.', created_at: new Date().toISOString() }],
     notifications: [{ id: 1, user_id: 1, title: 'Standalone Mobile Mode Active', message: 'SkillBridge AI is running with on-device persistent storage.', link: '/dashboard', is_read: false, created_at: new Date().toISOString() }],
+    swapListings: [
+      { id: 1, user_id: 1, teach_skill: 'Python', teach_level: 'Intermediate', learn_skill: 'UI Design', learn_level: 'Beginner', availability: 'Weekends', session_format: '1-on-1 Video', description: 'Python & FastAPI lessons in exchange for UI design review.', is_active: true, is_demo: true, created_at: new Date().toISOString() },
+      { id: 2, user_id: 101, student_name: 'Sneha Patel', education: 'MCA', teach_skill: 'UI Design', teach_level: 'Advanced', learn_skill: 'Python', learn_level: 'Beginner', availability: 'Weekends', session_format: 'Pair Coding', description: 'Figma wireframes and Tailwind UI patterns for Python basics.', is_active: true, is_demo: true, created_at: new Date().toISOString() },
+    ],
+    swapExchanges: [],
+    creditTransactions: [],
+    projectTeams: [],
     nextId: 100,
   };
 }
@@ -219,7 +230,14 @@ function createInitialDB(): StandaloneDB {
 function loadDB(): StandaloneDB {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      parsed.swapListings = parsed.swapListings || [];
+      parsed.swapExchanges = parsed.swapExchanges || [];
+      parsed.creditTransactions = parsed.creditTransactions || [];
+      parsed.projectTeams = parsed.projectTeams || [];
+      return parsed;
+    }
   } catch {
     // ignore
   }
@@ -855,6 +873,189 @@ export async function handleOfflineRequest<T = any>(path: string, options: Reque
     db.projects.unshift(p);
     saveDB(db);
     return p as T;
+  }
+
+  // SKILL SWAP MARKETPLACE (Offline)
+  if (rawPath === '/swap/listings' && method === 'GET') {
+    const onlyMine = params.get('only_mine') === 'true';
+    const level = params.get('level') || 'all';
+    const avail = params.get('availability') || 'all';
+    const q = (params.get('search') || '').toLowerCase();
+    const skillQ = (params.get('skill') || '').toLowerCase();
+    return (db.swapListings || [])
+      .filter((l) => (onlyMine ? l.user_id === currentUser?.id : l.is_active))
+      .filter((l) => (level === 'all' ? true : l.teach_level === level))
+      .filter((l) => (avail === 'all' ? true : l.availability === avail))
+      .filter((l) => (!skillQ ? true : l.teach_skill.toLowerCase().includes(skillQ) || l.learn_skill.toLowerCase().includes(skillQ)))
+      .filter((l) => (!q ? true : `${l.teach_skill} ${l.learn_skill} ${l.student_name || ''} ${l.description || ''}`.toLowerCase().includes(q)))
+      .map((l) => {
+        const owner = db.users.find((u) => u.id === l.user_id);
+        return {
+          ...l,
+          student_name: l.student_name || owner?.full_name || 'Student',
+          education: l.education || owner?.student_profile?.education || 'B.Tech CS',
+          skill_level: owner?.student_profile?.skill_level || 'Intermediate',
+          learning_credits: owner?.student_profile?.learning_credits || 0,
+          completed_swaps: 0,
+          is_mine: l.user_id === currentUser?.id,
+          has_active_proposal: (db.swapExchanges || []).some((e) => e.listing_id === l.id && e.proposer_id === currentUser?.id && ['pending', 'accepted'].includes(e.status)),
+        };
+      }) as T;
+  }
+  if (rawPath === '/swap/listings' && method === 'POST') {
+    if (!currentUser) throw new Error('Not authenticated.');
+    if ((body.teach_skill || '').trim().toLowerCase() === (body.learn_skill || '').trim().toLowerCase()) {
+      throw new Error('Teach skill and learn skill must be different.');
+    }
+    const item = { id: ++db.nextId, user_id: currentUser.id, ...body, is_active: true, is_demo: false, created_at: new Date().toISOString() };
+    db.swapListings = [item, ...(db.swapListings || [])];
+    saveDB(db);
+    return item as T;
+  }
+  if (rawPath.startsWith('/swap/listings/') && method === 'PUT') {
+    const lid = Number(rawPath.split('/')[3]);
+    const item = (db.swapListings || []).find((l) => l.id === lid);
+    if (item) Object.assign(item, body);
+    saveDB(db);
+    return (item || {}) as T;
+  }
+  if (rawPath.startsWith('/swap/listings/') && method === 'DELETE') {
+    const lid = Number(rawPath.split('/')[3]);
+    db.swapListings = (db.swapListings || []).filter((l) => l.id !== lid);
+    saveDB(db);
+    return { ok: true } as T;
+  }
+  if (rawPath === '/swap/exchanges' && method === 'GET') {
+    if (!currentUser) return [] as T;
+    return (db.swapExchanges || [])
+      .filter((e) => e.proposer_id === currentUser.id || e.recipient_id === currentUser.id)
+      .map((e) => ({
+        ...e,
+        direction: e.proposer_id === currentUser.id ? 'outgoing' : 'incoming',
+        my_confirmed: e.proposer_id === currentUser.id ? e.proposer_confirmed : e.recipient_confirmed,
+        partner_confirmed: e.proposer_id === currentUser.id ? e.recipient_confirmed : e.proposer_confirmed,
+      })) as T;
+  }
+  if (rawPath === '/swap/exchanges' && method === 'POST') {
+    if (!currentUser) throw new Error('Not authenticated.');
+    const listing = (db.swapListings || []).find((l) => l.id === body.listing_id);
+    if (!listing) throw new Error('Listing not found.');
+    if (listing.user_id === currentUser.id) throw new Error('You cannot propose a skill exchange with yourself.');
+    const ex = {
+      id: ++db.nextId,
+      listing_id: listing.id,
+      proposer_id: currentUser.id,
+      proposer_name: currentUser.full_name,
+      recipient_id: listing.user_id,
+      recipient_name: listing.student_name || 'Student',
+      offered_skill: body.offered_skill,
+      requested_skill: listing.teach_skill,
+      proposed_schedule: body.proposed_schedule || 'Weekends',
+      message: body.message || '',
+      status: 'pending',
+      proposer_confirmed: false,
+      recipient_confirmed: false,
+      credits_awarded: false,
+      credit_amount: 10,
+      created_at: new Date().toISOString(),
+    };
+    db.swapExchanges = [ex, ...(db.swapExchanges || [])];
+    saveDB(db);
+    return ex as T;
+  }
+  if (rawPath.startsWith('/swap/exchanges/') && method === 'POST') {
+    const parts = rawPath.split('/');
+    const exId = Number(parts[3]);
+    const act = parts[4];
+    const ex = (db.swapExchanges || []).find((e) => e.id === exId);
+    if (!ex) throw new Error('Exchange not found.');
+    if (act === 'accept') ex.status = 'accepted';
+    if (act === 'decline') ex.status = 'declined';
+    if (act === 'cancel') ex.status = 'cancelled';
+    if (act === 'confirm') {
+      if (ex.credits_awarded || ex.status === 'completed') throw new Error('Credits already awarded.');
+      if (currentUser?.id === ex.proposer_id) ex.proposer_confirmed = true;
+      else ex.recipient_confirmed = true;
+      if (ex.proposer_confirmed && ex.recipient_confirmed && !ex.credits_awarded) {
+        ex.status = 'completed';
+        ex.credits_awarded = true;
+        ex.completed_at = new Date().toISOString();
+        [ex.proposer_id, ex.recipient_id].forEach((uid) => {
+          const u = db.users.find((x) => x.id === uid);
+          if (u?.student_profile) u.student_profile.learning_credits = (u.student_profile.learning_credits || 0) + ex.credit_amount;
+          db.creditTransactions = [{ id: ++db.nextId, user_id: uid, exchange_id: ex.id, amount: ex.credit_amount, tx_type: 'skill_swap_completion', reason: `Verified Skill Swap: ${ex.offered_skill} ↔ ${ex.requested_skill}`, created_at: new Date().toISOString() }, ...(db.creditTransactions || [])];
+        });
+      }
+    }
+    saveDB(db);
+    return ex as T;
+  }
+  if (rawPath === '/swap/credits') {
+    const txs = (db.creditTransactions || []).filter((t) => t.user_id === currentUser?.id);
+    return {
+      credit_balance: currentUser?.student_profile?.learning_credits || 0,
+      completed_exchanges: (db.swapExchanges || []).filter((e) => e.status === 'completed' && (e.proposer_id === currentUser?.id || e.recipient_id === currentUser?.id)).length,
+      transactions: txs,
+    } as T;
+  }
+
+  // AI TEAM FORMATION LAB (Offline)
+  if (rawPath === '/teams/projects') return db.projects as T;
+  if (rawPath === '/teams/candidates') {
+    return db.users.filter((u) => u.role === 'student' && u.student_profile).map((u) => ({ user_id: u.id, full_name: u.full_name, ...u.student_profile })) as T;
+  }
+  if (rawPath === '/teams/recommend' && method === 'POST') {
+    const reqSkills: string[] = body.required_skills || [];
+    const stu = currentUser || db.users[0];
+    const sp = stu.student_profile;
+    const member = {
+      user_id: stu.id,
+      full_name: stu.full_name,
+      education: sp?.education || 'B.Tech CS',
+      availability: sp?.availability || body.schedule || 'Weekends',
+      technical_skills: sp?.technical_skills || ['Python', 'HTML', 'CSS'],
+      assigned_role: 'Project Lead',
+      matched_skills: reqSkills.filter((r) => (sp?.technical_skills || []).some((s) => s.toLowerCase() === r.toLowerCase())),
+      complementary_skills: [],
+      compatibility_score: 85,
+      explanation: `Selected as Project Lead on ${body.schedule || 'Weekends'} schedule.`,
+    };
+    const covered = member.matched_skills;
+    const missing = reqSkills.filter((r) => !covered.includes(r));
+    return {
+      project_id: body.project_id ?? null,
+      project_title: body.project_title || 'Team Project',
+      description: body.description || '',
+      schedule: body.schedule || 'Weekends',
+      learning_goal: body.learning_goal || '',
+      required_skills: reqSkills,
+      covered_skills: covered,
+      missing_skills: missing,
+      coverage_score: reqSkills.length ? Math.round((covered.length / reqSkills.length) * 100) : 100,
+      matching_mode: 'transparent_algorithm',
+      ai_summary: 'Transparent Matching Algorithm (on-device mode).',
+      members: [member],
+    } as T;
+  }
+  if (rawPath === '/teams' && method === 'GET') return (db.projectTeams || []) as T;
+  if (rawPath === '/teams' && method === 'POST') {
+    const team = { id: ++db.nextId, creator_id: currentUser?.id, creator_name: currentUser?.full_name || 'Student', is_owner: true, ...body, covered_skills: body.required_skills || [], missing_skills: [], coverage_score: 100, is_demo: false };
+    db.projectTeams = [team, ...(db.projectTeams || [])];
+    saveDB(db);
+    return team as T;
+  }
+  if (rawPath.startsWith('/teams/') && method === 'PUT') {
+    const tid = Number(rawPath.split('/')[2]);
+    const t = (db.projectTeams || []).find((x) => x.id === tid);
+    if (t) Object.assign(t, body);
+    saveDB(db);
+    return (t || {}) as T;
+  }
+  if (rawPath.startsWith('/teams/') && method === 'DELETE') {
+    const tid = Number(rawPath.split('/')[2]);
+    db.projectTeams = (db.projectTeams || []).filter((x) => x.id !== tid);
+    saveDB(db);
+    return { ok: true } as T;
   }
 
   // PUBLIC / SUPPORT / CAREER SUCCESS

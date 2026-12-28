@@ -9,16 +9,19 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .database import Base, SessionLocal, engine
-from .routers import admin, auth, employer, public, student
-from .seed import seed_database
+from .migrations import run_migrations
+from .routers import admin, auth, employer, public, student, swap, teams
+from .seed import seed_database, seed_marketplace_and_teams
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    run_migrations(engine)
     db = SessionLocal()
     try:
         seed_database(db)
+        seed_marketplace_and_teams(db)
     finally:
         db.close()
     yield
@@ -46,6 +49,8 @@ app.include_router(student.router)
 app.include_router(employer.router)
 app.include_router(admin.router)
 app.include_router(public.router)
+app.include_router(swap.router)
+app.include_router(teams.router)
 
 
 _static_dir = Path(__file__).resolve().parent.parent / "static"

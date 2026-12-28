@@ -16,10 +16,12 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Repeat,
   ShieldCheck,
   Sun,
   TrendingUp,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { Logo } from './Logo';
@@ -70,6 +72,8 @@ export const DashboardLayout: React.FC<{
     { label: 'Overview', to: '/dashboard', icon: LayoutDashboard },
     { label: 'Skill Assessment', to: '/assessment', icon: ClipboardCheck },
     { label: 'Practical Projects', to: '/projects', icon: FolderGit2 },
+    { label: 'Skill Swap', to: '/skill-swap', icon: Repeat },
+    { label: 'AI Team Lab', to: '/team-lab', icon: Users },
     { label: 'Smart Job Matches', to: '/jobs', icon: Briefcase },
     { label: 'AI Resume Builder', to: '/resume', icon: FileText },
     { label: 'Interview Prep', to: '/interview', icon: MessageSquare },

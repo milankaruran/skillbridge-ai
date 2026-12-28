@@ -17,6 +17,8 @@ export interface StudentProfile {
   profile_completion: number;
   skill_level: string;
   career_readiness_score: number;
+  learning_credits?: number;
+  availability?: string;
 }
 
 export interface EmployerProfile {

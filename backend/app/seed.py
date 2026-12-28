@@ -5,6 +5,7 @@ from .models import (
     AssessmentQuestion,
     AssessmentResult,
     Course,
+    CreditTransaction,
     EmployerProfile,
     Enrollment,
     InterviewQuestion,
@@ -14,8 +15,12 @@ from .models import (
     Notification,
     Project,
     ProjectSubmission,
+    ProjectTeam,
+    ProjectTeamMember,
     Resume,
     SkillAssessment,
+    SkillExchange,
+    SkillSwapListing,
     StudentProfile,
     SupportTicket,
     User,
@@ -1157,5 +1162,241 @@ def seed_database(db: Session) -> None:
             is_read=False,
         )
     )
+
+    db.commit()
+    seed_marketplace_and_teams(db)
+
+
+def seed_marketplace_and_teams(db: Session) -> None:
+    """Idempotently seed Skill Swap Marketplace & AI Team Formation Lab demo data."""
+    now = datetime.now(timezone.utc)
+    students = db.query(User).filter(User.role == "student").order_by(User.id.asc()).all()
+    if len(students) < 2:
+        return
+
+    availabilities = [
+        "Weekends",
+        "Weekdays Evening",
+        "Flexible",
+        "Weekends",
+        "Weekdays Evening",
+        "Weekends",
+        "Mornings",
+        "Flexible",
+        "Weekdays Evening",
+        "Weekends",
+    ]
+    for idx, stu in enumerate(students):
+        if stu.student_profile and not stu.student_profile.availability:
+            stu.student_profile.availability = availabilities[idx % len(availabilities)]
+
+    if db.query(SkillSwapListing).count() == 0:
+        by_email = {u.email: u for u in students}
+        aarav = by_email.get("student@skillbridge.ai", students[0])
+        priya = by_email.get("priya.nair@demo.skillbridge.ai", students[1])
+        rohan = by_email.get("rohan.verma@demo.skillbridge.ai", students[min(2, len(students) - 1)])
+        ananya = by_email.get("ananya.iyer@demo.skillbridge.ai", students[min(3, len(students) - 1)])
+        kabir = by_email.get("kabir.mehta@demo.skillbridge.ai", students[min(4, len(students) - 1)])
+        sneha = by_email.get("sneha.patel@demo.skillbridge.ai", students[min(5, len(students) - 1)])
+        vikram = by_email.get("vikram.rao@demo.skillbridge.ai", students[min(6, len(students) - 1)])
+        arjun = by_email.get("arjun.das@demo.skillbridge.ai", students[min(8, len(students) - 1)])
+
+        listings_seed = [
+            (
+                aarav,
+                "Python",
+                "Intermediate",
+                "UI Design",
+                "Beginner",
+                "Weekends",
+                "1-on-1 Video",
+                "Happy to teach Python fundamentals, FastAPI basics, and clean scripting in exchange for UI design & Figma critique.",
+            ),
+            (
+                sneha,
+                "UI Design",
+                "Advanced",
+                "Python",
+                "Beginner",
+                "Weekends",
+                "Pair Coding",
+                "Can mentor on Figma wireframes, Tailwind CSS, and component layout systems in return for Python backend lessons.",
+            ),
+            (
+                priya,
+                "React",
+                "Advanced",
+                "Docker",
+                "Intermediate",
+                "Weekdays Evening",
+                "Pair Coding",
+                "Teaching React hooks, TypeScript state patterns, and REST integration. Looking to sharpen container workflows.",
+            ),
+            (
+                ananya,
+                "Machine Learning",
+                "Intermediate",
+                "React",
+                "Beginner",
+                "Flexible",
+                "1-on-1 Video",
+                "Walkthroughs on Pandas, Scikit-Learn, and model evaluation in exchange for frontend React fundamentals.",
+            ),
+            (
+                rohan,
+                "Java",
+                "Intermediate",
+                "JavaScript",
+                "Beginner",
+                "Weekdays Evening",
+                "1-on-1 Video",
+                "Core Java OOP, Spring Boot REST endpoints, and SQL joins. Want to practice modern interactive JavaScript.",
+            ),
+            (
+                kabir,
+                "Data Structures",
+                "Intermediate",
+                "SQL",
+                "Beginner",
+                "Weekends",
+                "Async + Review",
+                "DSA problem-solving and recursion coaching in exchange for relational SQL schema and query practice.",
+            ),
+            (
+                vikram,
+                "SQL",
+                "Advanced",
+                "Python",
+                "Intermediate",
+                "Mornings",
+                "1-on-1 Video",
+                "Analytical SQL, window functions, and Power BI dashboards in return for Python automation scripts.",
+            ),
+            (
+                arjun,
+                "Docker",
+                "Intermediate",
+                "Scikit-Learn",
+                "Beginner",
+                "Flexible",
+                "Pair Coding",
+                "Containerizing FastAPI/React apps and Linux deployment fundamentals in exchange for ML model training basics.",
+            ),
+        ]
+
+        created_listings = []
+        for u, teach, t_lvl, learn, l_lvl, avail, fmt, desc in listings_seed:
+            item = SkillSwapListing(
+                user_id=u.id,
+                teach_skill=teach,
+                teach_level=t_lvl,
+                learn_skill=learn,
+                learn_level=l_lvl,
+                availability=avail,
+                session_format=fmt,
+                description=desc,
+                is_active=True,
+                is_demo=True,
+            )
+            db.add(item)
+            created_listings.append(item)
+        db.flush()
+
+        # Sample completed exchange (already awarded 10 credits to both Aarav & Ananya)
+        completed_ex = SkillExchange(
+            listing_id=created_listings[3].id,
+            proposer_id=aarav.id,
+            recipient_id=ananya.id,
+            offered_skill="Python",
+            requested_skill="Machine Learning",
+            proposed_schedule="Weekends • Sat 5 PM",
+            message="Would love to trade Python API patterns for a Scikit-Learn model evaluation walkthrough!",
+            status="completed",
+            proposer_confirmed=True,
+            recipient_confirmed=True,
+            credits_awarded=True,
+            credit_amount=10,
+            proposer_confirmed_at=now - timedelta(days=2),
+            recipient_confirmed_at=now - timedelta(days=2),
+            completed_at=now - timedelta(days=2),
+        )
+        db.add(completed_ex)
+        db.flush()
+
+        for participant in (aarav, ananya):
+            if participant.student_profile:
+                participant.student_profile.learning_credits = (participant.student_profile.learning_credits or 0) + 10
+            db.add(
+                CreditTransaction(
+                    user_id=participant.id,
+                    exchange_id=completed_ex.id,
+                    amount=10,
+                    tx_type="skill_swap_completion",
+                    reason=f"Verified Skill Swap completed: Python ↔ Machine Learning",
+                )
+            )
+
+        # Sample incoming pending exchange for Aarav from Sneha (UI Design ↔ Python)
+        pending_ex = SkillExchange(
+            listing_id=created_listings[0].id,
+            proposer_id=sneha.id,
+            recipient_id=aarav.id,
+            offered_skill="UI Design",
+            requested_skill="Python",
+            proposed_schedule="Weekends • Sun 11 AM",
+            message="Hi Aarav! I can teach you Figma & UI Design systems in exchange for Python backend lessons.",
+            status="pending",
+            proposer_confirmed=False,
+            recipient_confirmed=False,
+            credits_awarded=False,
+            credit_amount=10,
+        )
+        db.add(pending_ex)
+
+    if db.query(ProjectTeam).count() == 0:
+        by_email = {u.email: u for u in students}
+        aarav = by_email.get("student@skillbridge.ai", students[0])
+        priya = by_email.get("priya.nair@demo.skillbridge.ai", students[min(1, len(students) - 1)])
+        ananya = by_email.get("ananya.iyer@demo.skillbridge.ai", students[min(3, len(students) - 1)])
+        sneha = by_email.get("sneha.patel@demo.skillbridge.ai", students[min(5, len(students) - 1)])
+        proj = db.query(Project).filter(Project.title == "AI Career Recommendation System").first()
+
+        demo_team = ProjectTeam(
+            creator_id=aarav.id,
+            project_id=proj.id if proj else None,
+            project_title="AI Career Recommendation System",
+            team_name="BridgeBuilders Cohort (Demo)",
+            description="Cross-functional student squad combining Python/SQL, React/TypeScript, UI design, and ML scoring.",
+            required_skills=["Python", "Machine Learning", "React", "FastAPI", "SQL"],
+            covered_skills=["Python", "Machine Learning", "React", "FastAPI", "SQL"],
+            missing_skills=[],
+            schedule="Weekends",
+            learning_goal="Ship an explainable career recommendation MVP with full-stack integration.",
+            coverage_score=100,
+            matching_mode="transparent_algorithm",
+            ai_summary="Balanced 4-member squad covering 100% of required skills with complementary frontend, backend, and ML strengths.",
+            is_demo=True,
+        )
+        db.add(demo_team)
+        db.flush()
+
+        members_seed = [
+            (aarav, "Python & SQL Integrator", ["Python", "SQL"], ["Python", "SQL"], 86, "Strong Python & SQL core; aligns with Weekends schedule and Full-Stack learning goal."),
+            (priya, "Full-Stack React & FastAPI Lead", ["React", "FastAPI"], ["React", "FastAPI"], 94, "Covers React + FastAPI requirements with Job-Ready proficiency."),
+            (ananya, "ML & Scoring Engineer", ["Python", "Scikit-Learn", "FastAPI"], ["Machine Learning"], 92, "Brings Scikit-Learn predictive modeling to cover ML requirements."),
+            (sneha, "Frontend & UI Experience Lead", ["React", "JavaScript", "Figma"], ["React"], 85, "Adds UI/UX craft and React component architecture on Weekends."),
+        ]
+        for member_user, role_title, matched, comp, score, expl in members_seed:
+            db.add(
+                ProjectTeamMember(
+                    team_id=demo_team.id,
+                    user_id=member_user.id,
+                    assigned_role=role_title,
+                    matched_skills=matched,
+                    complementary_skills=comp,
+                    compatibility_score=score,
+                    explanation=expl,
+                )
+            )
 
     db.commit()

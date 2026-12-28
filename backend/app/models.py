@@ -9,6 +9,7 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -64,6 +65,8 @@ class StudentProfile(Base):
     profile_completion = Column(Integer, default=45)
     skill_level = Column(String(40), default="Developing")
     career_readiness_score = Column(Integer, default=52)
+    learning_credits = Column(Integer, default=0)
+    availability = Column(String(80), default="Weekends")
     is_demo = Column(Boolean, default=False)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -338,3 +341,113 @@ class Notification(Base):
     created_at = Column(DateTime, default=utcnow)
 
     user = relationship("User", back_populates="notifications")
+
+
+class SkillSwapListing(Base):
+    __tablename__ = "skill_swap_listings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    teach_skill = Column(String(120), nullable=False, index=True)
+    teach_level = Column(String(40), default="Intermediate")  # Beginner, Intermediate, Advanced
+    learn_skill = Column(String(120), nullable=False, index=True)
+    learn_level = Column(String(40), default="Beginner")
+    availability = Column(String(80), default="Weekends")
+    session_format = Column(String(80), default="1-on-1 Video")
+    description = Column(Text, default="")
+    is_active = Column(Boolean, default=True)
+    is_demo = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    user = relationship("User", foreign_keys=[user_id])
+    exchanges = relationship("SkillExchange", back_populates="listing", cascade="all, delete-orphan")
+
+
+class SkillExchange(Base):
+    __tablename__ = "skill_exchanges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    listing_id = Column(Integer, ForeignKey("skill_swap_listings.id", ondelete="CASCADE"), nullable=False)
+    proposer_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    recipient_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    offered_skill = Column(String(120), nullable=False)
+    requested_skill = Column(String(120), nullable=False)
+    proposed_schedule = Column(String(120), default="Weekends")
+    message = Column(Text, default="")
+    status = Column(String(30), default="pending")  # pending, accepted, declined, cancelled, completed
+    proposer_confirmed = Column(Boolean, default=False)
+    recipient_confirmed = Column(Boolean, default=False)
+    credits_awarded = Column(Boolean, default=False)
+    credit_amount = Column(Integer, default=10)
+    proposer_confirmed_at = Column(DateTime, nullable=True)
+    recipient_confirmed_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    listing = relationship("SkillSwapListing", back_populates="exchanges")
+    proposer = relationship("User", foreign_keys=[proposer_id])
+    recipient = relationship("User", foreign_keys=[recipient_id])
+
+
+class CreditTransaction(Base):
+    __tablename__ = "credit_transactions"
+    __table_args__ = (
+        UniqueConstraint("user_id", "exchange_id", name="uq_credit_user_exchange"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    exchange_id = Column(Integer, ForeignKey("skill_exchanges.id", ondelete="SET NULL"), nullable=True)
+    amount = Column(Integer, nullable=False)
+    tx_type = Column(String(60), default="skill_swap_completion")
+    reason = Column(String(255), nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+    user = relationship("User", foreign_keys=[user_id])
+
+
+class ProjectTeam(Base):
+    __tablename__ = "project_teams"
+
+    id = Column(Integer, primary_key=True, index=True)
+    creator_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="SET NULL"), nullable=True)
+    project_title = Column(String(200), nullable=False)
+    team_name = Column(String(180), nullable=False)
+    description = Column(Text, default="")
+    required_skills = Column(JSON, default=list)
+    covered_skills = Column(JSON, default=list)
+    missing_skills = Column(JSON, default=list)
+    schedule = Column(String(100), default="Weekends")
+    learning_goal = Column(String(255), default="")
+    coverage_score = Column(Integer, default=0)
+    matching_mode = Column(String(50), default="transparent_algorithm")
+    ai_summary = Column(Text, default="")
+    is_demo = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    creator = relationship("User", foreign_keys=[creator_id])
+    members = relationship("ProjectTeamMember", back_populates="team", cascade="all, delete-orphan")
+
+
+class ProjectTeamMember(Base):
+    __tablename__ = "project_team_members"
+    __table_args__ = (
+        UniqueConstraint("team_id", "user_id", name="uq_team_member"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    team_id = Column(Integer, ForeignKey("project_teams.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    assigned_role = Column(String(120), nullable=False)
+    matched_skills = Column(JSON, default=list)
+    complementary_skills = Column(JSON, default=list)
+    compatibility_score = Column(Integer, default=0)
+    explanation = Column(Text, default="")
+    added_at = Column(DateTime, default=utcnow)
+
+    team = relationship("ProjectTeam", back_populates="members")
+    user = relationship("User", foreign_keys=[user_id])

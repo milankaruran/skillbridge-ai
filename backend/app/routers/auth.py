@@ -51,6 +51,8 @@ def _serialize_user(user: User) -> dict:
             "profile_completion": sp.profile_completion,
             "skill_level": sp.skill_level,
             "career_readiness_score": sp.career_readiness_score,
+            "learning_credits": sp.learning_credits or 0,
+            "availability": sp.availability or "Weekends",
         }
     elif user.role == "employer" and user.employer_profile:
         ep = user.employer_profile
