@@ -22,6 +22,8 @@ interface StandaloneDB {
   swapExchanges?: any[];
   creditTransactions?: any[];
   projectTeams?: any[];
+  moduleQuizzes?: Record<string, any>;
+  quizAttempts?: any[];
   nextId: number;
 }
 
@@ -61,12 +63,8 @@ function createInitialDB(): StandaloneDB {
           duration: '45 min',
           video_title: `${c.title} — Part 1`,
           video_url: vids[0] || '',
-          reading: `Structured study guide covering core principles and setup checklist for ${c.title}.`,
-          quiz: {
-            question: `Which practice best reinforces long-term mastery in ${c.category}?`,
-            options: ['Memorizing syntax without coding', 'Building small applied projects and verifying outputs', 'Skipping fundamentals', 'Avoiding debugging'],
-            correct: 1,
-          },
+          reading: `Core architecture, key abstractions, and foundational workflow guide for ${c.title}.`,
+          transcript: `[02:10] ${c.title} begins with core abstractions and predictable state/data handling. [09:40] Always validate inputs before processing. [18:15] Modular functions improve debugging and reuse.`,
         },
         {
           id: 2,
@@ -74,12 +72,8 @@ function createInitialDB(): StandaloneDB {
           duration: '60 min',
           video_title: `${c.title} — Part 2`,
           video_url: vids[1] || vids[0] || '',
-          reading: `Hands-on walkthrough explaining clean code structure and validation in ${c.category}.`,
-          quiz: {
-            question: 'Why is modular design prioritized in industry software projects?',
-            options: ['It increases duplication', 'It improves maintainability, testing, and collaboration', 'It prevents version control', 'It disables error handling'],
-            correct: 1,
-          },
+          reading: `Applied implementation patterns, error handling, and clean engineering structure for ${c.title}.`,
+          transcript: `[04:00] Separating concerns prevents tight coupling between UI and business logic. [14:30] Guard boundary inputs explicitly. [26:10] Automated checks verify expected outcomes consistently.`,
         },
         {
           id: 3,
@@ -87,12 +81,8 @@ function createInitialDB(): StandaloneDB {
           duration: '55 min',
           video_title: `${c.title} — Capstone Review`,
           video_url: vids[2] || vids[0] || '',
-          reading: 'Final review notes, interview questions, and portfolio presentation tips.',
-          quiz: {
-            question: 'What should accompany every completed portfolio project?',
-            options: ['Only screenshots', 'Clear README, setup steps, and problem-solution summary', 'Hardcoded credentials', 'Unverified claims'],
-            correct: 1,
-          },
+          reading: `End-to-end capstone verification, debugging practices, and production readiness for ${c.title}.`,
+          transcript: `[03:30] Integration testing ensures modules collaborate smoothly. [12:20] Keep secrets out of client bundles. [22:00] Document architecture decisions and reproducible setup steps clearly.`,
         },
       ],
     };
@@ -255,6 +245,8 @@ function loadDB(): StandaloneDB {
       parsed.swapExchanges = parsed.swapExchanges || [];
       parsed.creditTransactions = parsed.creditTransactions || [];
       parsed.projectTeams = parsed.projectTeams || [];
+      parsed.moduleQuizzes = parsed.moduleQuizzes || {};
+      parsed.quizAttempts = parsed.quizAttempts || [];
       return parsed;
     }
   } catch {
@@ -267,6 +259,79 @@ function loadDB(): StandaloneDB {
 
 function saveDB(db: StandaloneDB) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+}
+
+function parseOfflineTsSeconds(label?: string | null): number | null {
+  if (!label) return null;
+  const parts = label.split(':').map(Number);
+  if (parts.some(Number.isNaN)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function buildOfflineQuestionsFromText(moduleTitle: string, sourceText: string, count = 5) {
+  const tsMatches = [...sourceText.matchAll(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s*([^\[\n]+)/g)];
+  const segs = tsMatches.length
+    ? tsMatches.map((m) => ({ ts: m[1], sec: parseOfflineTsSeconds(m[1]), txt: m[2].trim() }))
+    : sourceText
+        .split(/(?<=[.!?])\s+/)
+        .filter((s) => s.trim().length > 20)
+        .map((txt) => ({ ts: null as string | null, sec: null as number | null, txt: txt.trim() }));
+
+  const fallbackPool = [
+    'Skipping validation and coupling UI directly to unguarded runtime state',
+    'Hardcoding configuration secrets inside client-facing components',
+    'Disabling modular boundaries and ignoring automated error checks',
+    'Overwriting state directly in place without traceability',
+  ];
+  const cats = ['concept', 'application', 'understanding'] as const;
+  const total = Math.min(10, Math.max(5, count));
+  const out = [];
+  for (let i = 0; i < total && segs.length > 0; i++) {
+    const seg = segs[i % segs.length];
+    const correctAns = seg.txt.length > 105 ? `${seg.txt.slice(0, 102).trim()}...` : seg.txt;
+    const otherSegs = segs.filter((s) => s !== seg).map((s) => (s.txt.length > 105 ? `${s.txt.slice(0, 102).trim()}...` : s.txt));
+    const distractors = [...otherSegs.slice(0, 2), ...fallbackPool]
+      .filter((d) => d !== correctAns)
+      .slice(0, 3);
+    const correctIdx = (i * 3 + 1) % 4;
+    const options = [...distractors];
+    options.splice(correctIdx, 0, correctAns);
+    const tsNote = seg.ts ? ` (at ${seg.ts})` : '';
+    out.push({
+      id: `q${i + 1}`,
+      question: `In '${moduleTitle}', which takeaway matches the lesson${tsNote}?`,
+      options,
+      correct_option: correctIdx,
+      explanation: `Grounded in module lesson${tsNote}: ${seg.txt}`,
+      timestamp_label: seg.ts,
+      timestamp_seconds: seg.sec,
+      category: cats[i % cats.length],
+    });
+  }
+  return out;
+}
+
+function ensureOfflineModuleQuiz(db: StandaloneDB, course: any, mod: any) {
+  db.moduleQuizzes = db.moduleQuizzes || {};
+  const key = `${course.id}-${mod.id}`;
+  if (db.moduleQuizzes[key]) return db.moduleQuizzes[key];
+  const text = (mod.transcript || mod.reading || '').trim();
+  const questions = text.length >= 40 ? buildOfflineQuestionsFromText(mod.title, text, 5) : [];
+  const mq = {
+    quiz_id: mod.id,
+    video_url: mod.video_url || course.video_url || '',
+    transcript: mod.transcript || '',
+    status: questions.length >= 5 ? 'approved' : 'needs_transcript',
+    content_source: mod.transcript ? 'lesson_transcript' : questions.length >= 5 ? 'lesson_material' : 'none',
+    generation_mode: questions.length >= 5 ? 'content_analyzer' : 'unavailable',
+    question_count: questions.length || 5,
+    passing_score: 70,
+    questions,
+  };
+  db.moduleQuizzes[key] = mq;
+  return mq;
 }
 
 function getCurrentOfflineUser(db: StandaloneDB): (User & { password: string }) | null {
@@ -701,13 +766,157 @@ export async function handleOfflineRequest<T = any>(path: string, options: Reque
     if (!currentUser) return [] as T;
     const cat = params.get('category') || 'all';
     const pf = params.get('price_filter') || 'all';
+    db.moduleQuizzes = db.moduleQuizzes || {};
+    db.quizAttempts = db.quizAttempts || [];
     return db.courses
       .filter((c) => (cat === 'all' ? true : c.category === cat))
       .filter((c) => (pf === 'free' ? c.is_free : pf === 'paid' ? !c.is_free : true))
       .map((c) => ({
         ...c,
+        modules: (c.modules || []).map((m: any) => {
+          const key = `${c.id}-${m.id}`;
+          const mq = db.moduleQuizzes![key] || ensureOfflineModuleQuiz(db, c, m);
+          const atts = db.quizAttempts!.filter((a) => a.user_id === currentUser.id && a.course_id === c.id && a.module_id === m.id);
+          const copy = { ...m };
+          delete copy.quiz;
+          copy.quiz_summary = {
+            question_count: mq.status === 'needs_transcript' ? 0 : (mq.questions || []).length,
+            passing_score: mq.passing_score || 70,
+            status: mq.status,
+            content_source: mq.content_source,
+            passed: atts.some((a: any) => a.passed),
+            best_score: atts.length ? Math.max(...atts.map((a: any) => a.score_percent)) : null,
+            attempts_count: atts.length,
+          };
+          return copy;
+        }),
         enrollment: db.enrollments.find((e) => e.user_id === currentUser.id && e.course_id === c.id) || null,
       })) as T;
+  }
+
+  if (rawPath.startsWith('/student/courses/') && rawPath.endsWith('/quiz') && method === 'GET') {
+    if (!currentUser) throw new Error('Not authenticated.');
+    const parts = rawPath.split('/');
+    const cid = Number(parts[3]);
+    const mid = Number(parts[5]);
+    const course = db.courses.find((c) => c.id === cid);
+    const mod = (course?.modules || []).find((m: any) => Number(m.id) === mid);
+    if (!course || !mod) throw new Error('Module not found.');
+    db.moduleQuizzes = db.moduleQuizzes || {};
+    db.quizAttempts = db.quizAttempts || [];
+    const key = `${cid}-${mid}`;
+    const mq = db.moduleQuizzes[key] || ensureOfflineModuleQuiz(db, course, mod);
+    saveDB(db);
+    const atts = db.quizAttempts
+      .filter((a) => a.user_id === currentUser.id && a.course_id === cid && a.module_id === mid)
+      .sort((a, b) => b.attempt_number - a.attempt_number);
+    const enr = db.enrollments.find((e) => e.user_id === currentUser.id && e.course_id === cid);
+    const available = mq.status !== 'needs_transcript' && (mq.questions || []).length > 0;
+    return {
+      quiz_id: mid,
+      course_id: cid,
+      module_id: mid,
+      module_title: mod.title,
+      video_url: mq.video_url || mod.video_url || course.video_url || '',
+      passing_score: mq.passing_score || 70,
+      question_count: available ? mq.questions.length : 0,
+      status: mq.status,
+      content_source: mq.content_source,
+      generation_mode: mq.generation_mode,
+      has_transcript: Boolean((mq.transcript || '').trim()),
+      questions: available
+        ? mq.questions.map((q: any) => ({
+            id: q.id,
+            question: q.question,
+            options: q.options,
+            timestamp_label: q.timestamp_label,
+            timestamp_seconds: q.timestamp_seconds,
+            category: q.category,
+          }))
+        : [],
+      unavailable_reason: available ? null : 'No transcript or quiz questions available yet for this module.',
+      passed: atts.some((a) => a.passed),
+      best_score: atts.length ? Math.max(...atts.map((a) => a.score_percent)) : null,
+      attempts_count: atts.length,
+      attempts: atts,
+      latest_attempt: atts[0] || null,
+      module_completed: Boolean(enr?.completed_lessons?.includes(mid)),
+    } as T;
+  }
+
+  if (rawPath.startsWith('/student/courses/') && rawPath.endsWith('/quiz/submit') && method === 'POST') {
+    if (!currentUser) throw new Error('Not authenticated.');
+    const parts = rawPath.split('/');
+    const cid = Number(parts[3]);
+    const mid = Number(parts[5]);
+    const course = db.courses.find((c) => c.id === cid);
+    const mod = (course?.modules || []).find((m: any) => Number(m.id) === mid);
+    if (!course || !mod) throw new Error('Module not found.');
+    db.moduleQuizzes = db.moduleQuizzes || {};
+    db.quizAttempts = db.quizAttempts || [];
+    const mq = db.moduleQuizzes[`${cid}-${mid}`] || ensureOfflineModuleQuiz(db, course, mod);
+    const answers = body.answers || {};
+    let correctCount = 0;
+    const details = (mq.questions || []).map((q: any) => {
+      const sel = Number(answers[q.id]);
+      const ok = sel === Number(q.correct_option);
+      if (ok) correctCount++;
+      return {
+        question_id: q.id,
+        question: q.question,
+        options: q.options,
+        selected_option: sel,
+        correct_option: q.correct_option,
+        is_correct: ok,
+        explanation: q.explanation,
+        timestamp_label: q.timestamp_label,
+        timestamp_seconds: q.timestamp_seconds,
+        category: q.category,
+      };
+    });
+    const total = details.length || 1;
+    const scorePct = Math.round((correctCount / total) * 100);
+    const passThreshold = mq.passing_score || 70;
+    const passed = scorePct >= passThreshold;
+    const prev = db.quizAttempts.filter((a) => a.user_id === currentUser.id && a.course_id === cid && a.module_id === mid);
+    const attempt = {
+      id: ++db.nextId,
+      user_id: currentUser.id,
+      course_id: cid,
+      module_id: mid,
+      attempt_number: prev.length + 1,
+      correct_count: correctCount,
+      total_questions: details.length,
+      score_percent: scorePct,
+      passing_score: passThreshold,
+      passed,
+      results_detail: details,
+      created_at: new Date().toISOString(),
+    };
+    db.quizAttempts.unshift(attempt);
+
+    let enr = db.enrollments.find((e) => e.user_id === currentUser.id && e.course_id === cid);
+    if (!enr) {
+      enr = { id: ++db.nextId, user_id: currentUser.id, course_id: cid, progress_percent: 0, completed_lessons: [], video_progress: {}, completed: false, certificate_code: null };
+      db.enrollments.push(enr);
+    }
+    if (passed && !enr.completed_lessons.includes(mid)) enr.completed_lessons.push(mid);
+    enr.progress_percent = Math.min(100, Math.round((enr.completed_lessons.length / Math.max(course.modules?.length || 3, 1)) * 100));
+    enr.quiz_score = Math.max(Number(enr.quiz_score || 0), scorePct);
+    if (passed && enr.progress_percent >= 100 && !enr.completed) {
+      enr.completed = true;
+      enr.certificate_code = enr.certificate_code || `SB-MOBILE-${currentUser.id}C${cid}`;
+    }
+    saveDB(db);
+    const allAtts = [attempt, ...prev];
+    return {
+      attempt,
+      best_score: Math.max(...allAtts.map((a) => a.score_percent)),
+      passed_ever: allAtts.some((a) => a.passed),
+      attempts_count: allAtts.length,
+      module_completed: enr.completed_lessons.includes(mid),
+      enrollment: enr,
+    } as T;
   }
 
   if (rawPath.startsWith('/student/courses/') && rawPath.endsWith('/enroll')) {
@@ -909,23 +1118,87 @@ export async function handleOfflineRequest<T = any>(path: string, options: Reque
     return (t || {}) as T;
   }
   if (rawPath === '/admin/courses' && method === 'GET') {
-    return db.courses as T;
+    db.moduleQuizzes = db.moduleQuizzes || {};
+    return db.courses.map((c) => ({
+      ...c,
+      module_quizzes: Object.fromEntries(
+        (c.modules || []).map((m: any) => {
+          const mq = db.moduleQuizzes![`${c.id}-${m.id}`] || ensureOfflineModuleQuiz(db, c, m);
+          return [String(m.id), mq];
+        })
+      ),
+    })) as T;
   }
   if (rawPath.startsWith('/admin/courses/') && rawPath.endsWith('/videos') && method === 'PUT') {
     const cid = Number(rawPath.split('/')[3]);
     const course = db.courses.find((c) => c.id === cid);
+    db.moduleQuizzes = db.moduleQuizzes || {};
     if (course) {
       if (body.video_url !== undefined) course.video_url = body.video_url;
       (body.modules || []).forEach((mu: any) => {
         const mod = (course.modules || []).find((m: any) => m.id === mu.module_id);
         if (mod) {
-          if (mu.video_url !== undefined) mod.video_url = mu.video_url;
+          if (mu.video_url !== undefined && mu.video_url !== mod.video_url) {
+            mod.video_url = mu.video_url;
+            db.moduleQuizzes![`${cid}-${mod.id}`] = {
+              status: 'needs_transcript',
+              content_source: 'none',
+              generation_mode: 'unavailable',
+              question_count: 5,
+              passing_score: 70,
+              transcript: '',
+              questions: [],
+            };
+          }
           if (mu.video_title) mod.video_title = mu.video_title;
         }
       });
     }
     saveDB(db);
     return (course || {}) as T;
+  }
+  if (rawPath.startsWith('/admin/courses/') && rawPath.endsWith('/quiz/generate') && method === 'POST') {
+    const parts = rawPath.split('/');
+    const cid = Number(parts[3]);
+    const mid = Number(parts[5]);
+    const course = db.courses.find((c) => c.id === cid);
+    const mod = (course?.modules || []).find((m: any) => Number(m.id) === mid);
+    if (!course || !mod) throw new Error('Module not found.');
+    const text = (body.transcript || mod.transcript || body.reading || mod.reading || '').trim();
+    if (text.length < 40) throw new Error('Please provide a transcript or lesson content first.');
+    const cnt = Math.min(10, Math.max(5, Number(body.question_count || 5)));
+    const questions = buildOfflineQuestionsFromText(mod.title, text, cnt);
+    const mq = {
+      quiz_id: mid,
+      status: 'approved',
+      content_source: body.transcript ? 'uploaded_transcript' : 'lesson_material',
+      generation_mode: 'content_analyzer',
+      question_count: questions.length,
+      passing_score: Number(body.passing_score || 70),
+      transcript: body.transcript || mod.transcript || '',
+      questions,
+      message: `Generated ${questions.length} validated questions from transcript/lesson content.`,
+    };
+    db.moduleQuizzes = db.moduleQuizzes || {};
+    db.moduleQuizzes[`${cid}-${mid}`] = mq;
+    saveDB(db);
+    return mq as T;
+  }
+  if (rawPath.startsWith('/admin/courses/') && rawPath.endsWith('/quiz') && method === 'PUT') {
+    const parts = rawPath.split('/');
+    const cid = Number(parts[3]);
+    const mid = Number(parts[5]);
+    db.moduleQuizzes = db.moduleQuizzes || {};
+    const prev = db.moduleQuizzes[`${cid}-${mid}`] || {};
+    const updated = {
+      ...prev,
+      ...body,
+      content_source: body.questions ? 'manual_admin' : prev.content_source || 'uploaded_transcript',
+      generation_mode: body.questions ? 'manual_admin' : prev.generation_mode || 'content_analyzer',
+    };
+    db.moduleQuizzes[`${cid}-${mid}`] = updated;
+    saveDB(db);
+    return updated as T;
   }
   if (rawPath === '/admin/courses' && method === 'POST') {
     const c = { id: ++db.nextId, ...body, duration: '6 hours', instructor: 'SkillBridge Faculty', level: 'Beginner', rating: 4.8, enrolled_count: 1, modules: [] };

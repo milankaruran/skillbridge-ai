@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { CheckCircle2, Plus, Save, ShieldCheck, Video } from 'lucide-react';
+import { AdminModuleQuizEditor } from '../../components/AdminModuleQuizEditor';
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { apiRequest } from '../../services/api';
 
@@ -129,7 +130,7 @@ export const AdminDashboard: React.FC = () => {
     setSavingCourseId(courseId);
     setCourseError('');
     try {
-      await apiRequest(`/admin/courses/${courseId}/videos`, {
+      const res: any = await apiRequest(`/admin/courses/${courseId}/videos`, {
         method: 'PUT',
         body: JSON.stringify({
           video_url: draft.video_url.trim(),
@@ -140,7 +141,8 @@ export const AdminDashboard: React.FC = () => {
           })),
         }),
       });
-      notify('Course & module video URLs updated!');
+      const notes = (res?.quiz_sync_notes || []).join(' ');
+      notify(notes ? `Videos saved. ${notes}` : 'Course & module video URLs updated!');
       await loadAll();
     } catch (err: any) {
       setCourseError(err?.message || 'Invalid video URL.');
@@ -215,7 +217,7 @@ export const AdminDashboard: React.FC = () => {
             ['submissions', `Project Reviews (${submissions.length})`],
             ['jobs', `Jobs (${jobs.length})`],
             ['tickets', `Support Tickets (${tickets.length})`],
-            ['courses', `Course Videos (${courses.length})`],
+            ['courses', `Courses & Quizzes (${courses.length})`],
             ['catalog', 'Add Course / Project'],
           ] as const
         ).map(([k, label]) => (
@@ -457,36 +459,60 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div className="mt-4 space-y-2.5">
-                  {draft.modules.map((m, idx) => (
-                    <div key={m.module_id} className="grid gap-2 rounded-xl bg-[#F8FAFC] p-3 dark:bg-slate-800/60 sm:grid-cols-12">
-                      <div className="sm:col-span-4">
-                        <p className="text-[11px] font-bold text-[#101828] dark:text-white">{m.title}</p>
-                        <input
-                          value={m.video_title}
-                          onChange={(e) => {
-                            const nextMods = [...draft.modules];
-                            nextMods[idx] = { ...m, video_title: e.target.value };
-                            setCourseEdits({ ...courseEdits, [c.id]: { ...draft, modules: nextMods } });
-                          }}
-                          placeholder="Lesson title"
-                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                  {draft.modules.map((m, idx) => {
+                    const modObj = (c.modules || []).find((x: any) => Number(x.id) === Number(m.module_id));
+                    const quizState = c.module_quizzes?.[String(m.module_id)] || {
+                      status: 'needs_transcript',
+                      content_source: 'none',
+                      generation_mode: 'unavailable',
+                      question_count: 5,
+                      passing_score: 70,
+                      transcript: modObj?.transcript || '',
+                      questions: [],
+                    };
+                    return (
+                      <div key={m.module_id} className="rounded-xl bg-[#F8FAFC] p-3 dark:bg-slate-800/60">
+                        <div className="grid gap-2 sm:grid-cols-12">
+                          <div className="sm:col-span-4">
+                            <p className="text-[11px] font-bold text-[#101828] dark:text-white">{m.title}</p>
+                            <input
+                              value={m.video_title}
+                              onChange={(e) => {
+                                const nextMods = [...draft.modules];
+                                nextMods[idx] = { ...m, video_title: e.target.value };
+                                setCourseEdits({ ...courseEdits, [c.id]: { ...draft, modules: nextMods } });
+                              }}
+                              placeholder="Lesson title"
+                              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                            />
+                          </div>
+                          <div className="sm:col-span-8">
+                            <label className="block text-[10px] font-semibold text-slate-500">Module {m.module_id} Video URL</label>
+                            <input
+                              value={m.video_url}
+                              onChange={(e) => {
+                                const nextMods = [...draft.modules];
+                                nextMods[idx] = { ...m, video_url: e.target.value };
+                                setCourseEdits({ ...courseEdits, [c.id]: { ...draft, modules: nextMods } });
+                              }}
+                              placeholder="https://www.youtube.com/watch?v=... or https://.../lesson.mp4"
+                              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                            />
+                          </div>
+                        </div>
+
+                        <AdminModuleQuizEditor
+                          courseId={c.id}
+                          moduleId={m.module_id}
+                          moduleTitle={m.title}
+                          reading={modObj?.reading || ''}
+                          initialQuiz={quizState}
+                          onUpdated={loadAll}
+                          onNotify={notify}
                         />
                       </div>
-                      <div className="sm:col-span-8">
-                        <label className="block text-[10px] font-semibold text-slate-500">Module {m.module_id} Video URL</label>
-                        <input
-                          value={m.video_url}
-                          onChange={(e) => {
-                            const nextMods = [...draft.modules];
-                            nextMods[idx] = { ...m, video_url: e.target.value };
-                            setCourseEdits({ ...courseEdits, [c.id]: { ...draft, modules: nextMods } });
-                          }}
-                          placeholder="https://www.youtube.com/watch?v=... or https://.../lesson.mp4"
-                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
-                        />
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             );

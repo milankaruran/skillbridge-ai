@@ -18,6 +18,8 @@ from ..models import (
     InterviewSession,
     Job,
     JobApplication,
+    ModuleQuiz,
+    ModuleQuizAttempt,
     Notification,
     Project,
     ProjectSubmission,
@@ -33,9 +35,15 @@ from ..schemas import (
     JobApplyRequest,
     ProjectProgressUpdate,
     ResumeUpsertRequest,
+    ModuleQuizSubmitRequest,
     VideoProgressUpdateRequest,
 )
 from ..security import require_role
+from ..services.quiz_service import (
+    generate_quiz_from_content,
+    sanitize_course_modules_for_student,
+    sanitize_quiz_for_student,
+)
 from ..services.ai_service import (
     generate_assessment_summary,
     generate_resume_summary_and_analysis,
@@ -1124,36 +1132,349 @@ def student_courses(
         e.course_id: e
         for e in db.query(Enrollment).filter(Enrollment.user_id == current_user.id).all()
     }
-    return [
-        {
-            "id": c.id,
-            "title": c.title,
-            "category": c.category,
-            "level": c.level,
-            "instructor": c.instructor,
-            "duration": c.duration,
-            "price": c.price,
-            "is_free": c.is_free,
-            "description": c.description,
-            "video_url": c.video_url or "",
-            "skills_taught": c.skills_taught or [],
-            "modules": c.modules or [],
-            "rating": c.rating,
-            "enrolled_count": c.enrolled_count,
-            "enrollment": {
-                "id": enroll_map[c.id].id,
-                "progress_percent": enroll_map[c.id].progress_percent,
-                "completed_lessons": enroll_map[c.id].completed_lessons or [],
-                "video_progress": enroll_map[c.id].video_progress or {},
-                "quiz_score": enroll_map[c.id].quiz_score,
-                "completed": enroll_map[c.id].completed,
-                "certificate_code": enroll_map[c.id].certificate_code,
+    quizzes = db.query(ModuleQuiz).all()
+    quiz_map = {(q.course_id, q.module_id): q for q in quizzes}
+
+    attempts = (
+        db.query(ModuleQuizAttempt)
+        .filter(ModuleQuizAttempt.user_id == current_user.id)
+        .all()
+    )
+    attempts_by_key: dict[tuple[int, int], list[ModuleQuizAttempt]] = {}
+    for att in attempts:
+        attempts_by_key.setdefault((att.course_id, att.module_id), []).append(att)
+
+    result = []
+    for c in courses:
+        sanitized_modules = sanitize_course_modules_for_student(c.modules or [])
+        for mod in sanitized_modules:
+            mid = int(mod.get("id", 0))
+            mq = quiz_map.get((c.id, mid))
+            mod_atts = attempts_by_key.get((c.id, mid), [])
+            best_score = max((a.score_percent for a in mod_atts), default=None)
+            passed_any = any(a.passed for a in mod_atts)
+            mod["quiz_summary"] = {
+                "question_count": len(mq.questions or []) if mq and mq.status != "needs_transcript" else 0,
+                "passing_score": mq.passing_score if mq else 70,
+                "status": mq.status if mq else "needs_transcript",
+                "content_source": mq.content_source if mq else "none",
+                "passed": passed_any,
+                "best_score": best_score,
+                "attempts_count": len(mod_atts),
             }
-            if c.id in enroll_map
-            else None,
+
+        enr = enroll_map.get(c.id)
+        result.append(
+            {
+                "id": c.id,
+                "title": c.title,
+                "category": c.category,
+                "level": c.level,
+                "instructor": c.instructor,
+                "duration": c.duration,
+                "price": c.price,
+                "is_free": c.is_free,
+                "description": c.description,
+                "video_url": c.video_url or "",
+                "skills_taught": c.skills_taught or [],
+                "modules": sanitized_modules,
+                "rating": c.rating,
+                "enrolled_count": c.enrolled_count,
+                "enrollment": {
+                    "id": enr.id,
+                    "progress_percent": enr.progress_percent,
+                    "completed_lessons": enr.completed_lessons or [],
+                    "video_progress": enr.video_progress or {},
+                    "quiz_score": enr.quiz_score,
+                    "completed": enr.completed,
+                    "certificate_code": enr.certificate_code,
+                }
+                if enr
+                else None,
+            }
+        )
+    return result
+
+
+def _find_course_module(course: Course, module_id: int) -> Optional[dict]:
+    for mod in course.modules or []:
+        if int(mod.get("id", 0)) == module_id:
+            return mod
+    return None
+
+
+def _serialize_attempt_summary(a: ModuleQuizAttempt) -> dict:
+    return {
+        "id": a.id,
+        "attempt_number": a.attempt_number,
+        "correct_count": a.correct_count,
+        "total_questions": a.total_questions,
+        "score_percent": a.score_percent,
+        "passing_score": a.passing_score,
+        "passed": a.passed,
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+    }
+
+
+@router.get("/courses/{course_id}/modules/{module_id}/quiz")
+async def get_module_quiz(
+    course_id: int,
+    module_id: int,
+    current_user: User = Depends(require_role("student", "admin")),
+    db: Session = Depends(get_db),
+):
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found.")
+    mod = _find_course_module(course, module_id)
+    if not mod:
+        raise HTTPException(status_code=404, detail="Module not found.")
+
+    mq = (
+        db.query(ModuleQuiz)
+        .filter(ModuleQuiz.course_id == course_id, ModuleQuiz.module_id == module_id)
+        .first()
+    )
+    if not mq:
+        v_url = str(mod.get("video_url") or course.video_url or "").strip()
+        gen = await generate_quiz_from_content(
+            course_title=course.title,
+            module_title=str(mod.get("title") or f"Module {module_id}"),
+            video_url=v_url,
+            transcript=mod.get("transcript"),
+            reading=mod.get("reading"),
+            question_count=5,
+            fetch_captions=True,
+        )
+        mq = ModuleQuiz(
+            course_id=course_id,
+            module_id=module_id,
+            video_url=v_url,
+            transcript=gen.get("transcript") or "",
+            content_source=gen.get("content_source") or "none",
+            source_hash=gen.get("source_hash") or "",
+            question_count=len(gen.get("questions") or []) or 5,
+            passing_score=70,
+            status=gen.get("status") or "needs_transcript",
+            generation_mode=gen.get("generation_mode") or "unavailable",
+            questions=gen.get("questions") or [],
+        )
+        db.add(mq)
+        db.commit()
+        db.refresh(mq)
+
+    attempts = (
+        db.query(ModuleQuizAttempt)
+        .filter(
+            ModuleQuizAttempt.user_id == current_user.id,
+            ModuleQuizAttempt.course_id == course_id,
+            ModuleQuizAttempt.module_id == module_id,
+        )
+        .order_by(ModuleQuizAttempt.attempt_number.desc(), ModuleQuizAttempt.id.desc())
+        .all()
+    )
+    enr = (
+        db.query(Enrollment)
+        .filter(Enrollment.user_id == current_user.id, Enrollment.course_id == course_id)
+        .first()
+    )
+
+    is_available = mq.status != "needs_transcript" and len(mq.questions or []) > 0
+    latest = attempts[0] if attempts else None
+    best_score = max((a.score_percent for a in attempts), default=None)
+    passed_any = any(a.passed for a in attempts)
+    mod_completed = bool(enr and module_id in (enr.completed_lessons or []))
+
+    return {
+        "quiz_id": mq.id,
+        "course_id": course_id,
+        "module_id": module_id,
+        "module_title": mod.get("title") or f"Module {module_id}",
+        "video_url": mq.video_url or mod.get("video_url") or course.video_url or "",
+        "passing_score": mq.passing_score or 70,
+        "question_count": len(mq.questions or []) if is_available else 0,
+        "status": mq.status,
+        "content_source": mq.content_source,
+        "generation_mode": mq.generation_mode,
+        "has_transcript": bool((mq.transcript or "").strip()),
+        # Answer keys and explanations are NEVER returned here before submission
+        "questions": sanitize_quiz_for_student(mq.questions) if is_available else [],
+        "unavailable_reason": (
+            None
+            if is_available
+            else "No video transcript, captions, or quiz questions are available for this module yet. Ask an instructor/admin to upload a transcript or add questions."
+        ),
+        "passed": passed_any,
+        "best_score": best_score,
+        "attempts_count": len(attempts),
+        "attempts": [_serialize_attempt_summary(a) for a in attempts],
+        "latest_attempt": {
+            **_serialize_attempt_summary(latest),
+            "results_detail": latest.results_detail or [],
         }
-        for c in courses
-    ]
+        if latest
+        else None,
+        "module_completed": mod_completed,
+    }
+
+
+@router.post("/courses/{course_id}/modules/{module_id}/quiz/submit")
+def submit_module_quiz(
+    course_id: int,
+    module_id: int,
+    payload: ModuleQuizSubmitRequest,
+    current_user: User = Depends(require_role("student", "admin")),
+    db: Session = Depends(get_db),
+):
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found.")
+    mod = _find_course_module(course, module_id)
+    if not mod:
+        raise HTTPException(status_code=404, detail="Module not found.")
+
+    mq = (
+        db.query(ModuleQuiz)
+        .filter(ModuleQuiz.course_id == course_id, ModuleQuiz.module_id == module_id)
+        .first()
+    )
+    if not mq or mq.status == "needs_transcript" or not (mq.questions or []):
+        raise HTTPException(
+            status_code=400,
+            detail="No active quiz is available for this module yet.",
+        )
+
+    questions = list(mq.questions or [])
+    answers = payload.answers or {}
+    results_detail = []
+    correct_count = 0
+
+    for idx, q in enumerate(questions):
+        qid = str(q.get("id") or f"q{idx + 1}")
+        if qid not in answers:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Please answer all {len(questions)} questions before submitting (missing {qid}).",
+            )
+        selected = int(answers[qid])
+        if selected < 0 or selected > 3:
+            raise HTTPException(status_code=400, detail=f"Invalid option index for {qid}.")
+
+        correct_idx = int(q.get("correct_option", 0))
+        is_correct = selected == correct_idx
+        if is_correct:
+            correct_count += 1
+
+        results_detail.append(
+            {
+                "question_id": qid,
+                "question": q.get("question"),
+                "options": q.get("options") or [],
+                "selected_option": selected,
+                "correct_option": correct_idx,
+                "is_correct": is_correct,
+                "explanation": q.get("explanation") or "",
+                "timestamp_label": q.get("timestamp_label"),
+                "timestamp_seconds": q.get("timestamp_seconds"),
+                "category": q.get("category") or "concept",
+            }
+        )
+
+    total_q = len(questions)
+    score_percent = round((correct_count / total_q) * 100) if total_q else 0
+    passing_score = mq.passing_score or 70
+    passed = score_percent >= passing_score
+
+    prev_attempts = (
+        db.query(ModuleQuizAttempt)
+        .filter(
+            ModuleQuizAttempt.user_id == current_user.id,
+            ModuleQuizAttempt.course_id == course_id,
+            ModuleQuizAttempt.module_id == module_id,
+        )
+        .all()
+    )
+    attempt_num = len(prev_attempts) + 1
+    attempt = ModuleQuizAttempt(
+        user_id=current_user.id,
+        course_id=course_id,
+        module_id=module_id,
+        quiz_id=mq.id,
+        attempt_number=attempt_num,
+        answers=answers,
+        results_detail=results_detail,
+        correct_count=correct_count,
+        total_questions=total_q,
+        score_percent=score_percent,
+        passing_score=passing_score,
+        passed=passed,
+    )
+    db.add(attempt)
+
+    enr = (
+        db.query(Enrollment)
+        .filter(Enrollment.user_id == current_user.id, Enrollment.course_id == course_id)
+        .first()
+    )
+    if not enr:
+        enr = Enrollment(
+            user_id=current_user.id,
+            course_id=course_id,
+            progress_percent=0,
+            completed_lessons=[],
+            video_progress={},
+        )
+        course.enrolled_count = (course.enrolled_count or 0) + 1
+        db.add(enr)
+        db.flush()
+
+    lessons = list(enr.completed_lessons or [])
+    if passed and module_id not in lessons:
+        lessons.append(module_id)
+        enr.completed_lessons = sorted(lessons)
+
+    total_modules = max(len(course.modules or []), 1)
+    enr.progress_percent = min(100, round((len(enr.completed_lessons or []) / total_modules) * 100))
+
+    # Maintain highest score across retries without granting duplicate completion credits
+    enr.quiz_score = max(int(enr.quiz_score or 0), score_percent)
+
+    if passed and enr.progress_percent >= 100 and not enr.completed:
+        enr.completed = True
+        enr.completed_at = datetime.now(timezone.utc)
+        enr.certificate_code = enr.certificate_code or (
+            f"SB-DEMO-{current_user.id}C{course.id}-{uuid.uuid4().hex[:6].upper()}"
+        )
+        sp = _get_student_profile(current_user, db)
+        sp.career_readiness_score = min(98, (sp.career_readiness_score or 50) + 3)
+
+    db.commit()
+    db.refresh(attempt)
+    db.refresh(enr)
+
+    all_attempts = prev_attempts + [attempt]
+    best_score = max(a.score_percent for a in all_attempts)
+    passed_ever = any(a.passed for a in all_attempts)
+
+    return {
+        "attempt": {
+            **_serialize_attempt_summary(attempt),
+            "results_detail": results_detail,
+        },
+        "best_score": best_score,
+        "passed_ever": passed_ever,
+        "attempts_count": len(all_attempts),
+        "module_completed": module_id in (enr.completed_lessons or []),
+        "enrollment": {
+            "id": enr.id,
+            "progress_percent": enr.progress_percent,
+            "completed_lessons": enr.completed_lessons or [],
+            "video_progress": enr.video_progress or {},
+            "quiz_score": enr.quiz_score,
+            "completed": enr.completed,
+            "certificate_code": enr.certificate_code,
+        },
+    }
 
 
 @router.post("/courses/{course_id}/enroll")

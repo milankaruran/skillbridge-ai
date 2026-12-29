@@ -41,3 +41,13 @@ def run_migrations(engine: Engine) -> None:
                 conn.execute(
                     text("ALTER TABLE enrollments ADD COLUMN video_progress TEXT DEFAULT '{}'")
                 )
+
+            mq_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(module_quizzes)")).fetchall()
+            }
+            if mq_cols:
+                if "source_hash" not in mq_cols:
+                    conn.execute(text("ALTER TABLE module_quizzes ADD COLUMN source_hash VARCHAR(64) DEFAULT ''"))
+                if "generation_mode" not in mq_cols:
+                    conn.execute(text("ALTER TABLE module_quizzes ADD COLUMN generation_mode VARCHAR(50) DEFAULT 'content_analyzer'"))

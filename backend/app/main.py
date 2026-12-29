@@ -11,7 +11,7 @@ from .config import settings
 from .database import Base, SessionLocal, engine
 from .migrations import run_migrations
 from .routers import admin, auth, employer, public, student, swap, teams
-from .seed import seed_course_videos, seed_database, seed_marketplace_and_teams
+from .seed import seed_course_videos, seed_database, seed_marketplace_and_teams, seed_module_quizzes
 
 
 @asynccontextmanager
@@ -23,6 +23,7 @@ async def lifespan(app: FastAPI):
         seed_database(db)
         seed_marketplace_and_teams(db)
         seed_course_videos(db)
+        seed_module_quizzes(db)
     finally:
         db.close()
     yield

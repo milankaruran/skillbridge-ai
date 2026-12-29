@@ -12,6 +12,7 @@ from .models import (
     InterviewSession,
     Job,
     JobApplication,
+    ModuleQuiz,
     Notification,
     Project,
     ProjectSubmission,
@@ -25,6 +26,8 @@ from .models import (
     SupportTicket,
     User,
 )
+from .services.course_curriculum_data import COURSE_CURRICULUM_DATA
+from .services.quiz_service import compute_quiz_source_hash, validate_quiz_questions
 from .security import hash_password
 
 
@@ -511,60 +514,34 @@ def seed_database(db: Session) -> None:
         m1_url, m1_vtitle = vids[0] if len(vids) > 0 else ("https://www.youtube.com/watch?v=kqtD5dpn9C8", f"Video Lesson: {c['title']} Overview")
         m2_url, m2_vtitle = vids[1] if len(vids) > 1 else (m1_url, "Guided Demo: Real-World Implementation")
         m3_url, m3_vtitle = vids[2] if len(vids) > 2 else (m1_url, "Capstone Review & Next Steps")
+        curr_map = COURSE_CURRICULUM_DATA.get(c["title"], {})
         modules = [
             {
                 "id": 1,
-                "title": f"Module 1: Core Concepts of {c['title'].split()[0]}",
+                "title": curr_map.get(1, {}).get("title") or f"Module 1: Core Concepts of {c['title'].split()[0]}",
                 "duration": "45 min",
                 "video_title": m1_vtitle,
                 "video_url": m1_url,
-                "reading": f"Structured study guide covering core principles, mental models, and setup checklist for {c['title']}.",
-                "quiz": {
-                    "question": f"Which practice best reinforces long-term mastery in {c['category']}?",
-                    "options": [
-                        "Memorizing syntax without coding",
-                        "Building small applied projects and verifying outputs",
-                        "Skipping fundamentals entirely",
-                        "Avoiding debugging tools",
-                    ],
-                    "correct": 1,
-                },
+                "reading": curr_map.get(1, {}).get("reading") or f"Study guide for {c['title']} fundamentals.",
+                "transcript": curr_map.get(1, {}).get("transcript") or "",
             },
             {
                 "id": 2,
-                "title": "Module 2: Practical Patterns & Architecture",
+                "title": curr_map.get(2, {}).get("title") or "Module 2: Practical Patterns & Architecture",
                 "duration": "60 min",
                 "video_title": m2_vtitle,
                 "video_url": m2_url,
-                "reading": f"Hands-on walkthrough explaining clean code structure, edge-case validation, and testing in {c['category']}.",
-                "quiz": {
-                    "question": "Why is modular design prioritized in industry software projects?",
-                    "options": [
-                        "It increases code duplication",
-                        "It improves maintainability, testing, and team collaboration",
-                        "It prevents version control",
-                        "It disables error handling",
-                    ],
-                    "correct": 1,
-                },
+                "reading": curr_map.get(2, {}).get("reading") or f"Applied implementation guide for {c['title']}.",
+                "transcript": curr_map.get(2, {}).get("transcript") or "",
             },
             {
                 "id": 3,
-                "title": "Module 3: Capstone Lab & Assessment",
+                "title": curr_map.get(3, {}).get("title") or "Module 3: Capstone Lab & Assessment",
                 "duration": "55 min",
                 "video_title": m3_vtitle,
                 "video_url": m3_url,
-                "reading": "Final review notes, common interview questions on this topic, and portfolio presentation tips.",
-                "quiz": {
-                    "question": "What should accompany every completed portfolio project?",
-                    "options": [
-                        "Only screenshots with no explanation",
-                        "Clear README, reproducible setup steps, and problem-solution summary",
-                        "Hardcoded credentials",
-                        "Unverified claims",
-                    ],
-                    "correct": 1,
-                },
+                "reading": curr_map.get(3, {}).get("reading") or f"Capstone review and production checklist for {c['title']}.",
+                "transcript": curr_map.get(3, {}).get("transcript") or "",
             },
         ]
         co = Course(
@@ -1228,6 +1205,7 @@ def seed_database(db: Session) -> None:
     db.commit()
     seed_marketplace_and_teams(db)
     seed_course_videos(db)
+    seed_module_quizzes(db)
 
 
 def seed_course_videos(db: Session) -> None:
@@ -1542,3 +1520,130 @@ def seed_marketplace_and_teams(db: Session) -> None:
             )
 
     db.commit()
+
+
+def seed_module_quizzes(db: Session) -> None:
+    """
+    Idempotently upgrade generic legacy module readings/quizzes and ensure every
+    module across every course has a dedicated ModuleQuiz record grounded in
+    that module's transcript/lesson content.
+    """
+    courses = db.query(Course).all()
+    if not courses:
+        return
+
+    changed = False
+    for course in courses:
+        curr_map = COURSE_CURRICULUM_DATA.get(course.title, {})
+        mods = [dict(m) for m in (course.modules or [])]
+        mods_updated = False
+
+        for mod in mods:
+            mid = int(mod.get("id", 0))
+            if not mid:
+                continue
+            spec = curr_map.get(mid)
+
+            # Remove legacy hardcoded single-question placeholder from course.modules
+            if "quiz" in mod:
+                mod.pop("quiz", None)
+                mods_updated = True
+
+            if spec:
+                old_reading = str(mod.get("reading") or "")
+                is_legacy_reading = (
+                    not old_reading
+                    or old_reading.startswith("Structured study guide covering core principles")
+                    or old_reading.startswith("Hands-on walkthrough explaining clean code structure")
+                    or old_reading.startswith("Final review notes, common interview questions")
+                )
+                if is_legacy_reading:
+                    mod["title"] = spec["title"]
+                    mod["reading"] = spec["reading"]
+                    mods_updated = True
+                if not mod.get("transcript"):
+                    mod["transcript"] = spec["transcript"]
+                    mods_updated = True
+
+            existing_quiz = (
+                db.query(ModuleQuiz)
+                .filter(ModuleQuiz.course_id == course.id, ModuleQuiz.module_id == mid)
+                .first()
+            )
+            if existing_quiz:
+                continue
+
+            v_url = str(mod.get("video_url") or course.video_url or "").strip()
+            if spec:
+                ok, cleaned, _ = validate_quiz_questions(spec["questions"], min_questions=5, max_questions=10)
+                if ok:
+                    transcript_txt = str(mod.get("transcript") or spec["transcript"])
+                    reading_txt = str(mod.get("reading") or spec["reading"])
+                    q_row = ModuleQuiz(
+                        course_id=course.id,
+                        module_id=mid,
+                        video_url=v_url,
+                        transcript=transcript_txt,
+                        content_source="lesson_transcript",
+                        source_hash=compute_quiz_source_hash(v_url, transcript_txt, reading_txt, len(cleaned)),
+                        question_count=len(cleaned),
+                        passing_score=70,
+                        status="approved",
+                        generation_mode="content_analyzer",
+                        questions=cleaned,
+                    )
+                    db.add(q_row)
+                    changed = True
+            else:
+                # Non-seeded custom course: synthesize only if substantial lesson/transcript text exists
+                from .services.quiz_service import _synthesize_questions_from_text
+
+                transcript_txt = str(mod.get("transcript") or "").strip()
+                reading_txt = str(mod.get("reading") or "").strip()
+                source_txt = transcript_txt if len(transcript_txt) >= 50 else reading_txt
+                src_type = "uploaded_transcript" if len(transcript_txt) >= 50 else ("lesson_material" if len(reading_txt) >= 60 else "none")
+                if src_type != "none":
+                    synth = _synthesize_questions_from_text(course.title, str(mod.get("title") or f"Module {mid}"), source_txt, 5)
+                    ok, cleaned, _ = validate_quiz_questions(synth, min_questions=5, max_questions=10)
+                    if ok:
+                        db.add(
+                            ModuleQuiz(
+                                course_id=course.id,
+                                module_id=mid,
+                                video_url=v_url,
+                                transcript=transcript_txt,
+                                content_source=src_type,
+                                source_hash=compute_quiz_source_hash(v_url, transcript_txt, reading_txt, len(cleaned)),
+                                question_count=len(cleaned),
+                                passing_score=70,
+                                status="approved",
+                                generation_mode="content_analyzer",
+                                questions=cleaned,
+                            )
+                        )
+                        changed = True
+                        continue
+
+                db.add(
+                    ModuleQuiz(
+                        course_id=course.id,
+                        module_id=mid,
+                        video_url=v_url,
+                        transcript=transcript_txt,
+                        content_source="none",
+                        source_hash="",
+                        question_count=5,
+                        passing_score=70,
+                        status="needs_transcript",
+                        generation_mode="unavailable",
+                        questions=[],
+                    )
+                )
+                changed = True
+
+        if mods_updated:
+            course.modules = mods
+            changed = True
+
+    if changed:
+        db.commit()

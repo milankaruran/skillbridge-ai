@@ -453,3 +453,50 @@ class ProjectTeamMember(Base):
 
     team = relationship("ProjectTeam", back_populates="members")
     user = relationship("User", foreign_keys=[user_id])
+
+
+class ModuleQuiz(Base):
+    __tablename__ = "module_quizzes"
+    __table_args__ = (
+        UniqueConstraint("course_id", "module_id", name="uq_course_module_quiz"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    module_id = Column(Integer, nullable=False, index=True)
+    video_url = Column(String(500), default="")
+    transcript = Column(Text, default="")
+    content_source = Column(String(50), default="lesson_material")  # youtube_captions, uploaded_transcript, lesson_transcript, lesson_material, manual_admin, none
+    source_hash = Column(String(64), default="")
+    question_count = Column(Integer, default=5)
+    passing_score = Column(Integer, default=70)
+    status = Column(String(30), default="approved")  # approved, draft, needs_transcript
+    generation_mode = Column(String(50), default="content_analyzer")  # external_ai, content_analyzer, manual_admin, unavailable
+    questions = Column(JSON, default=list)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    course = relationship("Course", foreign_keys=[course_id])
+    attempts = relationship("ModuleQuizAttempt", back_populates="quiz", cascade="all, delete-orphan")
+
+
+class ModuleQuizAttempt(Base):
+    __tablename__ = "module_quiz_attempts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    module_id = Column(Integer, nullable=False, index=True)
+    quiz_id = Column(Integer, ForeignKey("module_quizzes.id", ondelete="SET NULL"), nullable=True)
+    attempt_number = Column(Integer, default=1)
+    answers = Column(JSON, default=dict)
+    results_detail = Column(JSON, default=list)
+    correct_count = Column(Integer, default=0)
+    total_questions = Column(Integer, default=0)
+    score_percent = Column(Integer, default=0)
+    passing_score = Column(Integer, default=70)
+    passed = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=utcnow)
+
+    user = relationship("User", foreign_keys=[user_id])
+    quiz = relationship("ModuleQuiz", back_populates="attempts")

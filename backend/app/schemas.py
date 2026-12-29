@@ -246,3 +246,41 @@ class ProjectTeamUpdateRequest(BaseModel):
     schedule: Optional[str] = Field(default=None, max_length=100)
     learning_goal: Optional[str] = None
     members: Optional[List[TeamMemberSaveItem]] = None
+
+
+# ---------------------------------------------------------
+# VIDEO-BASED MODULE QUIZ SCHEMAS
+# ---------------------------------------------------------
+class ModuleQuizQuestionSchema(BaseModel):
+    id: Optional[str] = None
+    question: str = Field(min_length=10, max_length=600)
+    options: List[str] = Field(min_length=4, max_length=4)
+    correct_option: int = Field(ge=0, le=3)
+    explanation: str = Field(min_length=8, max_length=800)
+    timestamp_label: Optional[str] = None
+    timestamp_seconds: Optional[int] = Field(default=None, ge=0)
+    category: str = Field(default="concept", pattern="^(concept|application|understanding)$")
+
+
+class ModuleQuizSubmitRequest(BaseModel):
+    answers: Dict[str, int] = Field(default_factory=dict)
+
+
+class AdminModuleQuizUpdateRequest(BaseModel):
+    video_url: Optional[str] = None
+    video_title: Optional[str] = None
+    transcript: Optional[str] = None
+    reading: Optional[str] = None
+    question_count: Optional[int] = Field(default=None, ge=5, le=10)
+    passing_score: Optional[int] = Field(default=None, ge=10, le=100)
+    status: Optional[str] = Field(default=None, pattern="^(approved|draft|needs_transcript)$")
+    questions: Optional[List[ModuleQuizQuestionSchema]] = None
+
+
+class AdminModuleQuizGenerateRequest(BaseModel):
+    transcript: Optional[str] = None
+    reading: Optional[str] = None
+    question_count: int = Field(default=5, ge=5, le=10)
+    passing_score: Optional[int] = Field(default=None, ge=10, le=100)
+    force_regenerate: bool = True
+    fetch_captions: bool = True

@@ -26,6 +26,7 @@ interface VideoPlayerProps {
   durationLabel?: string;
   initialTimeSeconds?: number;
   savedPercent?: number;
+  seekRequest?: { seconds: number; nonce: number } | null;
   onProgress?: (watchedSeconds: number, durationSeconds: number) => void;
 }
 
@@ -147,6 +148,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   durationLabel,
   initialTimeSeconds = 0,
   savedPercent = 0,
+  seekRequest,
   onProgress,
 }) => {
   const parsed = useMemo(() => parseVideoUrl(videoUrl), [videoUrl]);
@@ -336,6 +338,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       emitProgress(nextSec, duration, true);
     }
   };
+
+  useEffect(() => {
+    if (!seekRequest || seekRequest.seconds < 0) return;
+    handleSeek(seekRequest.seconds);
+    if (parsed.kind === 'mp4' && videoElRef.current) {
+      videoElRef.current.play?.().catch(() => {});
+    } else if (parsed.kind === 'youtube' && ytPlayerRef.current) {
+      ytPlayerRef.current.playVideo?.();
+    }
+    containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [seekRequest?.nonce]);
 
   const handleVolumeChange = (val: number) => {
     setVolume(val);

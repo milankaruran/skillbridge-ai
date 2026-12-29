@@ -9,6 +9,8 @@ from ..models import (
     Enrollment,
     Job,
     JobApplication,
+    ModuleQuiz,
+    ModuleQuizAttempt,
     Notification,
     Project,
     ProjectSubmission,
@@ -17,6 +19,8 @@ from ..models import (
     User,
 )
 from ..schemas import (
+    AdminModuleQuizGenerateRequest,
+    AdminModuleQuizUpdateRequest,
     CourseCreateRequest,
     CourseVideosUpdateRequest,
     ProjectCreateRequest,
@@ -24,7 +28,12 @@ from ..schemas import (
     SupportTicketAdminUpdate,
 )
 from ..security import require_role
-from ..services.video_service import validate_video_url
+from ..services.quiz_service import (
+    compute_quiz_source_hash,
+    generate_quiz_from_content,
+    validate_quiz_questions,
+)
+from ..services.video_service import fetch_youtube_captions, validate_video_url
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Console"])
 
@@ -144,6 +153,8 @@ def admin_list_courses(
     db: Session = Depends(get_db),
 ):
     courses = db.query(Course).order_by(Course.id.asc()).all()
+    quizzes = db.query(ModuleQuiz).all()
+    quiz_map = {(q.course_id, q.module_id): q for q in quizzes}
     return [
         {
             "id": c.id,
@@ -154,13 +165,37 @@ def admin_list_courses(
             "price": c.price,
             "video_url": c.video_url or "",
             "modules": c.modules or [],
+            "module_quizzes": {
+                str(int(m.get("id", 0))): {
+                    "quiz_id": quiz_map[(c.id, int(m.get("id", 0)))].id,
+                    "status": quiz_map[(c.id, int(m.get("id", 0)))].status,
+                    "content_source": quiz_map[(c.id, int(m.get("id", 0)))].content_source,
+                    "generation_mode": quiz_map[(c.id, int(m.get("id", 0)))].generation_mode,
+                    "question_count": len(quiz_map[(c.id, int(m.get("id", 0)))].questions or []),
+                    "passing_score": quiz_map[(c.id, int(m.get("id", 0)))].passing_score,
+                    "transcript": quiz_map[(c.id, int(m.get("id", 0)))].transcript or "",
+                    "questions": quiz_map[(c.id, int(m.get("id", 0)))].questions or [],
+                }
+                if (c.id, int(m.get("id", 0))) in quiz_map
+                else {
+                    "quiz_id": None,
+                    "status": "needs_transcript",
+                    "content_source": "none",
+                    "generation_mode": "unavailable",
+                    "question_count": 0,
+                    "passing_score": 70,
+                    "transcript": m.get("transcript") or "",
+                    "questions": [],
+                }
+                for m in (c.modules or [])
+            },
         }
         for c in courses
     ]
 
 
 @router.post("/courses")
-def admin_create_course(
+async def admin_create_course(
     payload: CourseCreateRequest,
     current_user: User = Depends(require_role("admin")),
     db: Session = Depends(get_db),
@@ -169,6 +204,7 @@ def admin_create_course(
     if not ok:
         raise HTTPException(status_code=400, detail=norm_or_err)
 
+    mod_title = f"Module 1: Introduction to {payload.title}"
     c = Course(
         title=payload.title,
         category=payload.category,
@@ -183,28 +219,50 @@ def admin_create_course(
         modules=[
             {
                 "id": 1,
-                "title": f"Module 1: Introduction to {payload.title}",
+                "title": mod_title,
                 "duration": "45 min",
                 "video_title": f"Course Kickoff: {payload.title}",
                 "video_url": norm_or_err,
                 "reading": payload.description,
-                "quiz": {
-                    "question": f"What is a core goal of {payload.title}?",
-                    "options": ["Practical applied mastery", "Skipping fundamentals", "Hardcoding secrets", "None"],
-                    "correct": 0,
-                },
+                "transcript": "",
             }
         ],
         is_demo=False,
     )
     db.add(c)
+    db.flush()
+
+    gen = await generate_quiz_from_content(
+        course_title=c.title,
+        module_title=mod_title,
+        video_url=norm_or_err,
+        transcript=None,
+        reading=payload.description,
+        question_count=5,
+        fetch_captions=True,
+    )
+    db.add(
+        ModuleQuiz(
+            course_id=c.id,
+            module_id=1,
+            video_url=norm_or_err,
+            transcript=gen.get("transcript") or "",
+            content_source=gen.get("content_source") or "none",
+            source_hash=gen.get("source_hash") or "",
+            question_count=len(gen.get("questions") or []) or 5,
+            passing_score=70,
+            status=gen.get("status") or "needs_transcript",
+            generation_mode=gen.get("generation_mode") or "unavailable",
+            questions=gen.get("questions") or [],
+        )
+    )
     db.commit()
     db.refresh(c)
     return {"id": c.id, "title": c.title, "video_url": c.video_url}
 
 
 @router.put("/courses/{course_id}/videos")
-def admin_update_course_videos(
+async def admin_update_course_videos(
     course_id: int,
     payload: CourseVideosUpdateRequest,
     current_user: User = Depends(require_role("admin")),
@@ -222,10 +280,14 @@ def admin_update_course_videos(
 
     mods = [dict(m) for m in (course.modules or [])]
     updates_by_id = {m.module_id: m for m in payload.modules}
+    quiz_sync_notes = []
+
     for mod in mods:
         mid = int(mod.get("id", 0))
         if mid in updates_by_id:
             upd = updates_by_id[mid]
+            prev_url = str(mod.get("video_url") or "")
+            video_changed = False
             if upd.video_url is not None:
                 ok, _vtype, norm_or_err = validate_video_url(upd.video_url)
                 if not ok:
@@ -233,9 +295,60 @@ def admin_update_course_videos(
                         status_code=400,
                         detail=f"Module {mid} video URL error: {norm_or_err}",
                     )
+                if norm_or_err != prev_url:
+                    video_changed = True
                 mod["video_url"] = norm_or_err
             if upd.video_title is not None and upd.video_title.strip():
                 mod["video_title"] = upd.video_title.strip()
+
+            if video_changed:
+                new_url = str(mod.get("video_url") or "")
+                mq = (
+                    db.query(ModuleQuiz)
+                    .filter(ModuleQuiz.course_id == course_id, ModuleQuiz.module_id == mid)
+                    .first()
+                )
+                target_cnt = mq.question_count if mq and 5 <= (mq.question_count or 0) <= 10 else 5
+                captions = await fetch_youtube_captions(new_url) if new_url else None
+                if captions:
+                    gen = await generate_quiz_from_content(
+                        course_title=course.title,
+                        module_title=str(mod.get("title") or f"Module {mid}"),
+                        video_url=new_url,
+                        transcript=captions,
+                        reading=mod.get("reading"),
+                        question_count=target_cnt,
+                        fetch_captions=False,
+                    )
+                    if not mq:
+                        mq = ModuleQuiz(course_id=course_id, module_id=mid)
+                        db.add(mq)
+                    mq.video_url = new_url
+                    mq.transcript = captions
+                    mq.content_source = gen["content_source"]
+                    mq.source_hash = gen["source_hash"]
+                    mq.generation_mode = gen["generation_mode"]
+                    mq.questions = gen["questions"]
+                    mq.question_count = len(gen["questions"])
+                    mq.status = gen["status"]
+                    mod["transcript"] = captions
+                    quiz_sync_notes.append(f"Module {mid}: fetched YouTube captions & regenerated {len(gen['questions'])} questions.")
+                else:
+                    # Do NOT pretend stale quiz questions from the old video match the new video
+                    if not mq:
+                        mq = ModuleQuiz(course_id=course_id, module_id=mid)
+                        db.add(mq)
+                    mq.video_url = new_url
+                    mq.transcript = ""
+                    mq.content_source = "none"
+                    mq.source_hash = ""
+                    mq.generation_mode = "unavailable"
+                    mq.status = "needs_transcript"
+                    mq.questions = []
+                    mod["transcript"] = ""
+                    quiz_sync_notes.append(
+                        f"Module {mid}: video URL changed; captions unavailable. Upload a transcript or regenerate from lesson material."
+                    )
 
     course.modules = mods
     db.commit()
@@ -245,6 +358,260 @@ def admin_update_course_videos(
         "title": course.title,
         "video_url": course.video_url or "",
         "modules": course.modules or [],
+        "quiz_sync_notes": quiz_sync_notes,
+    }
+
+
+def _get_course_and_module_or_404(db: Session, course_id: int, module_id: int):
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found.")
+    mods = [dict(m) for m in (course.modules or [])]
+    idx = next((i for i, m in enumerate(mods) if int(m.get("id", 0)) == module_id), None)
+    if idx is None:
+        raise HTTPException(status_code=404, detail="Module not found.")
+    return course, mods, idx
+
+
+@router.get("/courses/{course_id}/modules/{module_id}/quiz")
+def admin_get_module_quiz(
+    course_id: int,
+    module_id: int,
+    current_user: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    course, mods, idx = _get_course_and_module_or_404(db, course_id, module_id)
+    mod = mods[idx]
+    mq = (
+        db.query(ModuleQuiz)
+        .filter(ModuleQuiz.course_id == course_id, ModuleQuiz.module_id == module_id)
+        .first()
+    )
+    attempts_count = (
+        db.query(ModuleQuizAttempt)
+        .filter(ModuleQuizAttempt.course_id == course_id, ModuleQuizAttempt.module_id == module_id)
+        .count()
+    )
+    return {
+        "quiz_id": mq.id if mq else None,
+        "course_id": course_id,
+        "course_title": course.title,
+        "module_id": module_id,
+        "module_title": mod.get("title") or f"Module {module_id}",
+        "video_url": (mq.video_url if mq else None) or mod.get("video_url") or course.video_url or "",
+        "video_title": mod.get("video_title") or "",
+        "reading": mod.get("reading") or "",
+        "transcript": (mq.transcript if mq else None) or mod.get("transcript") or "",
+        "content_source": mq.content_source if mq else "none",
+        "generation_mode": mq.generation_mode if mq else "unavailable",
+        "question_count": len(mq.questions or []) if mq and mq.questions else (mq.question_count if mq else 5),
+        "passing_score": mq.passing_score if mq else 70,
+        "status": mq.status if mq else "needs_transcript",
+        "questions": mq.questions or [] if mq else [],
+        "attempts_count": attempts_count,
+    }
+
+
+@router.put("/courses/{course_id}/modules/{module_id}/quiz")
+def admin_update_module_quiz(
+    course_id: int,
+    module_id: int,
+    payload: AdminModuleQuizUpdateRequest,
+    current_user: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    course, mods, idx = _get_course_and_module_or_404(db, course_id, module_id)
+    mod = mods[idx]
+    mq = (
+        db.query(ModuleQuiz)
+        .filter(ModuleQuiz.course_id == course_id, ModuleQuiz.module_id == module_id)
+        .first()
+    )
+    if not mq:
+        mq = ModuleQuiz(
+            course_id=course_id,
+            module_id=module_id,
+            video_url=str(mod.get("video_url") or course.video_url or ""),
+            passing_score=70,
+            question_count=5,
+            status="needs_transcript",
+            generation_mode="unavailable",
+            questions=[],
+        )
+        db.add(mq)
+
+    if payload.video_url is not None:
+        ok, _vtype, norm_or_err = validate_video_url(payload.video_url)
+        if not ok:
+            raise HTTPException(status_code=400, detail=norm_or_err)
+        mod["video_url"] = norm_or_err
+        mq.video_url = norm_or_err
+
+    if payload.video_title is not None and payload.video_title.strip():
+        mod["video_title"] = payload.video_title.strip()
+
+    if payload.reading is not None:
+        mod["reading"] = payload.reading.strip()
+
+    if payload.transcript is not None:
+        mod["transcript"] = payload.transcript.strip()
+        mq.transcript = payload.transcript.strip()
+
+    if payload.passing_score is not None:
+        mq.passing_score = payload.passing_score
+
+    if payload.question_count is not None:
+        mq.question_count = payload.question_count
+
+    if payload.questions is not None:
+        raw_qs = [q.model_dump() for q in payload.questions]
+        ok, cleaned, err = validate_quiz_questions(raw_qs, min_questions=1, max_questions=10)
+        if not ok:
+            raise HTTPException(status_code=400, detail=err)
+        mq.questions = cleaned
+        mq.question_count = len(cleaned)
+        mq.content_source = "manual_admin"
+        mq.generation_mode = "manual_admin"
+        mq.source_hash = compute_quiz_source_hash(
+            mq.video_url or "",
+            mq.transcript or "",
+            mod.get("reading") or "",
+            len(cleaned),
+        )
+        if not payload.status:
+            mq.status = "approved"
+
+    if payload.status is not None:
+        if payload.status == "approved" and not (mq.questions or []):
+            raise HTTPException(status_code=400, detail="Cannot approve an empty quiz. Generate or add questions first.")
+        mq.status = payload.status
+
+    course.modules = mods
+    db.commit()
+    db.refresh(mq)
+    return {
+        "quiz_id": mq.id,
+        "course_id": course_id,
+        "module_id": module_id,
+        "video_url": mq.video_url or "",
+        "transcript": mq.transcript or "",
+        "reading": mod.get("reading") or "",
+        "content_source": mq.content_source,
+        "generation_mode": mq.generation_mode,
+        "question_count": mq.question_count,
+        "passing_score": mq.passing_score,
+        "status": mq.status,
+        "questions": mq.questions or [],
+    }
+
+
+@router.post("/courses/{course_id}/modules/{module_id}/quiz/generate")
+async def admin_generate_module_quiz(
+    course_id: int,
+    module_id: int,
+    payload: AdminModuleQuizGenerateRequest,
+    current_user: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    course, mods, idx = _get_course_and_module_or_404(db, course_id, module_id)
+    mod = mods[idx]
+    mq = (
+        db.query(ModuleQuiz)
+        .filter(ModuleQuiz.course_id == course_id, ModuleQuiz.module_id == module_id)
+        .first()
+    )
+
+    v_url = str((mq.video_url if mq else None) or mod.get("video_url") or course.video_url or "").strip()
+    effective_transcript = (
+        payload.transcript.strip()
+        if payload.transcript is not None
+        else str((mq.transcript if mq else None) or mod.get("transcript") or "").strip()
+    )
+    effective_reading = (
+        payload.reading.strip()
+        if payload.reading is not None
+        else str(mod.get("reading") or "").strip()
+    )
+    target_count = payload.question_count
+    desired_pass = payload.passing_score if payload.passing_score is not None else (mq.passing_score if mq else 70)
+
+    cand_hash = compute_quiz_source_hash(v_url, effective_transcript, effective_reading, target_count)
+    if (
+        not payload.force_regenerate
+        and mq
+        and mq.source_hash == cand_hash
+        and len(mq.questions or []) == target_count
+        and mq.status != "needs_transcript"
+    ):
+        return {
+            "cached": True,
+            "quiz_id": mq.id,
+            "course_id": course_id,
+            "module_id": module_id,
+            "status": mq.status,
+            "content_source": mq.content_source,
+            "generation_mode": mq.generation_mode,
+            "question_count": len(mq.questions or []),
+            "passing_score": mq.passing_score,
+            "transcript": mq.transcript or "",
+            "questions": mq.questions or [],
+            "message": "Loaded cached quiz matching the unchanged transcript/lesson content.",
+        }
+
+    gen = await generate_quiz_from_content(
+        course_title=course.title,
+        module_title=str(mod.get("title") or f"Module {module_id}"),
+        video_url=v_url,
+        transcript=effective_transcript,
+        reading=effective_reading,
+        question_count=target_count,
+        fetch_captions=payload.fetch_captions,
+    )
+
+    if not mq:
+        mq = ModuleQuiz(course_id=course_id, module_id=module_id)
+        db.add(mq)
+
+    mq.video_url = v_url
+    mq.transcript = gen.get("transcript") or effective_transcript
+    mq.passing_score = desired_pass
+    mod["transcript"] = mq.transcript
+    if payload.reading is not None:
+        mod["reading"] = effective_reading
+    course.modules = mods
+
+    if not gen.get("ok"):
+        mq.content_source = gen.get("content_source") or "none"
+        mq.source_hash = ""
+        mq.generation_mode = "unavailable"
+        mq.status = "needs_transcript"
+        mq.questions = []
+        mq.question_count = target_count
+        db.commit()
+        raise HTTPException(status_code=422, detail=gen.get("message") or "Transcript or lesson content required.")
+
+    mq.content_source = gen["content_source"]
+    mq.source_hash = gen["source_hash"]
+    mq.generation_mode = gen["generation_mode"]
+    mq.questions = gen["questions"]
+    mq.question_count = len(gen["questions"])
+    mq.status = "approved"
+    db.commit()
+    db.refresh(mq)
+
+    return {
+        "cached": False,
+        "quiz_id": mq.id,
+        "course_id": course_id,
+        "module_id": module_id,
+        "status": mq.status,
+        "content_source": mq.content_source,
+        "generation_mode": mq.generation_mode,
+        "question_count": mq.question_count,
+        "passing_score": mq.passing_score,
+        "transcript": mq.transcript or "",
+        "questions": mq.questions or [],
+        "message": gen["message"],
     }
 
 
