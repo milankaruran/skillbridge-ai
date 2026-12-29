@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { CheckCircle2, Plus, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Plus, Save, ShieldCheck, Video } from 'lucide-react';
 import { DashboardLayout } from '../../components/DashboardLayout';
 import { apiRequest } from '../../services/api';
 
@@ -11,26 +11,32 @@ export const AdminDashboard: React.FC = () => {
   const [submissions, setSubmissions] = useState<any[]>([]);
   const [jobs, setJobs] = useState<any[]>([]);
   const [tickets, setTickets] = useState<any[]>([]);
-  const [tab, setTab] = useState<'analytics' | 'students' | 'employers' | 'submissions' | 'jobs' | 'tickets' | 'catalog'>('analytics');
+  const [courses, setCourses] = useState<any[]>([]);
+  const [tab, setTab] = useState<'analytics' | 'students' | 'employers' | 'submissions' | 'jobs' | 'tickets' | 'courses' | 'catalog'>('analytics');
 
   const [courseTitle, setCourseTitle] = useState('');
   const [courseCategory, setCourseCategory] = useState('Programming');
   const [courseDesc, setCourseDesc] = useState('');
+  const [courseVideoUrl, setCourseVideoUrl] = useState('');
   const [projTitle, setProjTitle] = useState('');
   const [projLevel, setProjLevel] = useState<'beginner' | 'intermediate' | 'advanced'>('beginner');
   const [projDesc, setProjDesc] = useState('');
   const [feedbackMap, setFeedbackMap] = useState<Record<number, string>>({});
   const [replyMap, setReplyMap] = useState<Record<number, string>>({});
+  const [courseEdits, setCourseEdits] = useState<Record<number, { video_url: string; modules: Array<{ module_id: number; title: string; video_title: string; video_url: string }> }>>({});
+  const [savingCourseId, setSavingCourseId] = useState<number | null>(null);
+  const [courseError, setCourseError] = useState('');
   const [toast, setToast] = useState('');
 
   const loadAll = async () => {
-    const [ov, st, em, sub, jb, tk] = await Promise.all([
+    const [ov, st, em, sub, jb, tk, crs] = await Promise.all([
       apiRequest('/admin/overview'),
       apiRequest('/admin/students'),
       apiRequest('/admin/employers'),
       apiRequest('/admin/submissions'),
       apiRequest('/admin/jobs'),
       apiRequest('/admin/tickets'),
+      apiRequest('/admin/courses'),
     ]);
     setOverview(ov);
     setStudents(st);
@@ -38,6 +44,20 @@ export const AdminDashboard: React.FC = () => {
     setSubmissions(sub);
     setJobs(jb);
     setTickets(tk);
+    setCourses(crs);
+    const editMap: typeof courseEdits = {};
+    (crs || []).forEach((c: any) => {
+      editMap[c.id] = {
+        video_url: c.video_url || '',
+        modules: (c.modules || []).map((m: any) => ({
+          module_id: m.id,
+          title: m.title,
+          video_title: m.video_title || '',
+          video_url: m.video_url || '',
+        })),
+      };
+    });
+    setCourseEdits(editMap);
   };
 
   useEffect(() => {
@@ -79,21 +99,54 @@ export const AdminDashboard: React.FC = () => {
 
   const handleCreateCourse = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiRequest('/admin/courses', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: courseTitle,
-        category: courseCategory,
-        is_free: true,
-        price: 0,
-        description: courseDesc,
-        skills_taught: [courseCategory],
-      }),
-    });
-    setCourseTitle('');
-    setCourseDesc('');
-    notify('Course added to Learning Hub.');
-    await loadAll();
+    setCourseError('');
+    try {
+      await apiRequest('/admin/courses', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: courseTitle,
+          category: courseCategory,
+          is_free: true,
+          price: 0,
+          description: courseDesc,
+          video_url: courseVideoUrl.trim(),
+          skills_taught: [courseCategory],
+        }),
+      });
+      setCourseTitle('');
+      setCourseDesc('');
+      setCourseVideoUrl('');
+      notify('Course added to Learning Hub.');
+      await loadAll();
+    } catch (err: any) {
+      setCourseError(err?.message || 'Could not create course.');
+    }
+  };
+
+  const handleSaveCourseVideos = async (courseId: number) => {
+    const draft = courseEdits[courseId];
+    if (!draft) return;
+    setSavingCourseId(courseId);
+    setCourseError('');
+    try {
+      await apiRequest(`/admin/courses/${courseId}/videos`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          video_url: draft.video_url.trim(),
+          modules: draft.modules.map((m) => ({
+            module_id: m.module_id,
+            video_url: m.video_url.trim(),
+            video_title: m.video_title.trim(),
+          })),
+        }),
+      });
+      notify('Course & module video URLs updated!');
+      await loadAll();
+    } catch (err: any) {
+      setCourseError(err?.message || 'Invalid video URL.');
+    } finally {
+      setSavingCourseId(null);
+    }
   };
 
   const handleCreateProject = async (e: React.FormEvent) => {
@@ -162,6 +215,7 @@ export const AdminDashboard: React.FC = () => {
             ['submissions', `Project Reviews (${submissions.length})`],
             ['jobs', `Jobs (${jobs.length})`],
             ['tickets', `Support Tickets (${tickets.length})`],
+            ['courses', `Course Videos (${courses.length})`],
             ['catalog', 'Add Course / Project'],
           ] as const
         ).map(([k, label]) => (
@@ -356,10 +410,95 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
+      {tab === 'courses' && (
+        <div className="space-y-4">
+          {courseError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+              {courseError}
+            </div>
+          )}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+            <Video className="mr-1.5 inline h-4 w-4 text-[#0D9488]" />
+            Manage video lessons for every course and module. Accepts verified YouTube URLs (<code className="font-mono">youtube.com/watch?v=...</code> or <code className="font-mono">youtu.be/...</code>) or direct <code className="font-mono">.mp4/.webm</code> URLs. Leave blank to mark a module video as unavailable.
+          </div>
+          {courses.map((c) => {
+            const draft = courseEdits[c.id];
+            if (!draft) return null;
+            return (
+              <div key={c.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-card dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase text-[#0D9488]">{c.category} • {c.level}</span>
+                    <h4 className="text-base font-bold text-[#101828] dark:text-white">{c.title}</h4>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingCourseId === c.id}
+                    onClick={() => handleSaveCourseVideos(c.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0D9488] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0F766E] disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" /> {savingCourseId === c.id ? 'Saving...' : 'Save Video URLs'}
+                  </button>
+                </div>
+
+                <div className="mt-3">
+                  <label className="block text-[11px] font-semibold text-slate-500">Course Default Video URL</label>
+                  <input
+                    value={draft.video_url}
+                    onChange={(e) =>
+                      setCourseEdits({
+                        ...courseEdits,
+                        [c.id]: { ...draft, video_url: e.target.value },
+                      })
+                    }
+                    placeholder="https://www.youtube.com/watch?v=... or https://.../video.mp4"
+                    className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="mt-4 space-y-2.5">
+                  {draft.modules.map((m, idx) => (
+                    <div key={m.module_id} className="grid gap-2 rounded-xl bg-[#F8FAFC] p-3 dark:bg-slate-800/60 sm:grid-cols-12">
+                      <div className="sm:col-span-4">
+                        <p className="text-[11px] font-bold text-[#101828] dark:text-white">{m.title}</p>
+                        <input
+                          value={m.video_title}
+                          onChange={(e) => {
+                            const nextMods = [...draft.modules];
+                            nextMods[idx] = { ...m, video_title: e.target.value };
+                            setCourseEdits({ ...courseEdits, [c.id]: { ...draft, modules: nextMods } });
+                          }}
+                          placeholder="Lesson title"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                        />
+                      </div>
+                      <div className="sm:col-span-8">
+                        <label className="block text-[10px] font-semibold text-slate-500">Module {m.module_id} Video URL</label>
+                        <input
+                          value={m.video_url}
+                          onChange={(e) => {
+                            const nextMods = [...draft.modules];
+                            nextMods[idx] = { ...m, video_url: e.target.value };
+                            setCourseEdits({ ...courseEdits, [c.id]: { ...draft, modules: nextMods } });
+                          }}
+                          placeholder="https://www.youtube.com/watch?v=... or https://.../lesson.mp4"
+                          className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {tab === 'catalog' && (
         <div className="grid gap-6 lg:grid-cols-2">
           <form onSubmit={handleCreateCourse} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
             <h3 className="flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#0D9488]" /> Add Free Course</h3>
+            {courseError && <p className="text-xs font-semibold text-rose-600">{courseError}</p>}
             <input required value={courseTitle} onChange={(e) => setCourseTitle(e.target.value)} placeholder="Course title" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800" />
             <select value={courseCategory} onChange={(e) => setCourseCategory(e.target.value)} className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800">
               <option>Programming</option>
@@ -369,6 +508,7 @@ export const AdminDashboard: React.FC = () => {
               <option>Database Management</option>
               <option>Communication Skills</option>
             </select>
+            <input value={courseVideoUrl} onChange={(e) => setCourseVideoUrl(e.target.value)} placeholder="Video URL (YouTube or .mp4, optional)" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800" />
             <textarea required rows={3} value={courseDesc} onChange={(e) => setCourseDesc(e.target.value)} placeholder="Course description" className="w-full rounded-xl border border-slate-200 p-3 text-xs dark:border-slate-700 dark:bg-slate-800" />
             <button type="submit" className="rounded-xl bg-[#0D9488] px-4 py-2 text-xs font-semibold text-white">Create Course</button>
           </form>

@@ -33,6 +33,7 @@ from ..schemas import (
     JobApplyRequest,
     ProjectProgressUpdate,
     ResumeUpsertRequest,
+    VideoProgressUpdateRequest,
 )
 from ..security import require_role
 from ..services.ai_service import (
@@ -1134,6 +1135,7 @@ def student_courses(
             "price": c.price,
             "is_free": c.is_free,
             "description": c.description,
+            "video_url": c.video_url or "",
             "skills_taught": c.skills_taught or [],
             "modules": c.modules or [],
             "rating": c.rating,
@@ -1142,6 +1144,7 @@ def student_courses(
                 "id": enroll_map[c.id].id,
                 "progress_percent": enroll_map[c.id].progress_percent,
                 "completed_lessons": enroll_map[c.id].completed_lessons or [],
+                "video_progress": enroll_map[c.id].video_progress or {},
                 "quiz_score": enroll_map[c.id].quiz_score,
                 "completed": enroll_map[c.id].completed,
                 "certificate_code": enroll_map[c.id].certificate_code,
@@ -1223,7 +1226,68 @@ def complete_lesson(
     return {
         "progress_percent": enr.progress_percent,
         "completed_lessons": enr.completed_lessons,
+        "video_progress": enr.video_progress or {},
         "quiz_score": enr.quiz_score,
         "completed": enr.completed,
         "certificate_code": enr.certificate_code,
+    }
+
+
+@router.post("/courses/{course_id}/lesson/{lesson_id}/video-progress")
+def update_lesson_video_progress(
+    course_id: int,
+    lesson_id: int,
+    payload: VideoProgressUpdateRequest,
+    current_user: User = Depends(require_role("student", "admin")),
+    db: Session = Depends(get_db),
+):
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found.")
+
+    enr = (
+        db.query(Enrollment)
+        .filter(Enrollment.user_id == current_user.id, Enrollment.course_id == course_id)
+        .first()
+    )
+    if not enr:
+        enr = Enrollment(
+            user_id=current_user.id,
+            course_id=course_id,
+            completed_lessons=[],
+            video_progress={},
+        )
+        db.add(enr)
+        db.flush()
+
+    vp = dict(enr.video_progress or {})
+    key = str(lesson_id)
+    prev_entry = vp.get(key) or {}
+    duration = max(float(payload.duration_seconds or 0), float(prev_entry.get("duration_seconds") or 0))
+    watched = float(payload.watched_seconds or 0)
+    if duration > 0:
+        watched = min(watched, duration)
+        pct = min(100, round((watched / duration) * 100))
+    else:
+        pct = int(prev_entry.get("percent") or 0)
+
+    prev_pct = int(prev_entry.get("percent") or 0)
+    max_pct = max(prev_pct, pct)
+    is_done = bool(prev_entry.get("completed")) or max_pct >= 90
+
+    vp[key] = {
+        "watched_seconds": round(watched, 1),
+        "duration_seconds": round(duration, 1),
+        "percent": max_pct,
+        "completed": is_done,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    enr.video_progress = vp
+    db.commit()
+    db.refresh(enr)
+
+    return {
+        "lesson_id": lesson_id,
+        "video_progress": enr.video_progress,
+        "entry": enr.video_progress.get(key),
     }

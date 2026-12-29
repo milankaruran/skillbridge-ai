@@ -38,6 +38,7 @@ def public_courses(db: Session = Depends(get_db)):
             "price": c.price,
             "is_free": c.is_free,
             "description": c.description,
+            "video_url": c.video_url or "",
             "skills_taught": c.skills_taught or [],
             "rating": c.rating,
             "enrolled_count": c.enrolled_count,

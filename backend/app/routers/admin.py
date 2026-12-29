@@ -16,8 +16,15 @@ from ..models import (
     SupportTicket,
     User,
 )
-from ..schemas import CourseCreateRequest, ProjectCreateRequest, ProjectReviewRequest, SupportTicketAdminUpdate
+from ..schemas import (
+    CourseCreateRequest,
+    CourseVideosUpdateRequest,
+    ProjectCreateRequest,
+    ProjectReviewRequest,
+    SupportTicketAdminUpdate,
+)
 from ..security import require_role
+from ..services.video_service import validate_video_url
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Console"])
 
@@ -131,12 +138,37 @@ def toggle_employer_verify(
     return {"id": ep.id, "verified": ep.verified}
 
 
+@router.get("/courses")
+def admin_list_courses(
+    current_user: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    courses = db.query(Course).order_by(Course.id.asc()).all()
+    return [
+        {
+            "id": c.id,
+            "title": c.title,
+            "category": c.category,
+            "level": c.level,
+            "is_free": c.is_free,
+            "price": c.price,
+            "video_url": c.video_url or "",
+            "modules": c.modules or [],
+        }
+        for c in courses
+    ]
+
+
 @router.post("/courses")
 def admin_create_course(
     payload: CourseCreateRequest,
     current_user: User = Depends(require_role("admin")),
     db: Session = Depends(get_db),
 ):
+    ok, _vtype, norm_or_err = validate_video_url(payload.video_url)
+    if not ok:
+        raise HTTPException(status_code=400, detail=norm_or_err)
+
     c = Course(
         title=payload.title,
         category=payload.category,
@@ -146,13 +178,15 @@ def admin_create_course(
         price=0.0 if payload.is_free else payload.price,
         is_free=payload.is_free,
         description=payload.description,
+        video_url=norm_or_err,
         skills_taught=payload.skills_taught,
         modules=[
             {
                 "id": 1,
                 "title": f"Module 1: Introduction to {payload.title}",
                 "duration": "45 min",
-                "video_title": "Course Kickoff & Architecture",
+                "video_title": f"Course Kickoff: {payload.title}",
+                "video_url": norm_or_err,
                 "reading": payload.description,
                 "quiz": {
                     "question": f"What is a core goal of {payload.title}?",
@@ -166,7 +200,52 @@ def admin_create_course(
     db.add(c)
     db.commit()
     db.refresh(c)
-    return {"id": c.id, "title": c.title}
+    return {"id": c.id, "title": c.title, "video_url": c.video_url}
+
+
+@router.put("/courses/{course_id}/videos")
+def admin_update_course_videos(
+    course_id: int,
+    payload: CourseVideosUpdateRequest,
+    current_user: User = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+):
+    course = db.query(Course).filter(Course.id == course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found.")
+
+    if payload.video_url is not None:
+        ok, _vtype, norm_or_err = validate_video_url(payload.video_url)
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"Course video URL error: {norm_or_err}")
+        course.video_url = norm_or_err
+
+    mods = [dict(m) for m in (course.modules or [])]
+    updates_by_id = {m.module_id: m for m in payload.modules}
+    for mod in mods:
+        mid = int(mod.get("id", 0))
+        if mid in updates_by_id:
+            upd = updates_by_id[mid]
+            if upd.video_url is not None:
+                ok, _vtype, norm_or_err = validate_video_url(upd.video_url)
+                if not ok:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Module {mid} video URL error: {norm_or_err}",
+                    )
+                mod["video_url"] = norm_or_err
+            if upd.video_title is not None and upd.video_title.strip():
+                mod["video_title"] = upd.video_title.strip()
+
+    course.modules = mods
+    db.commit()
+    db.refresh(course)
+    return {
+        "id": course.id,
+        "title": course.title,
+        "video_url": course.video_url or "",
+        "modules": course.modules or [],
+    }
 
 
 @router.post("/projects")

@@ -26,6 +26,18 @@ interface StandaloneDB {
 }
 
 function createInitialDB(): StandaloneDB {
+  const courseVideos: Record<number, string[]> = {
+    1: ['https://www.youtube.com/watch?v=kqtD5dpn9C8', 'https://www.youtube.com/watch?v=Ej_02ICOIgs', 'https://www.youtube.com/watch?v=rfscVS0vtbw'],
+    2: ['https://www.youtube.com/watch?v=bMknfKXIFA8', 'https://www.youtube.com/watch?v=30LWjhZzg50', 'https://www.youtube.com/watch?v=ft30zcMlFao'],
+    3: ['https://www.youtube.com/watch?v=mU6anWqZJcc', 'https://www.youtube.com/watch?v=srvUrASNj0s', 'https://www.youtube.com/watch?v=PkZNo7MFNFg'],
+    4: ['https://www.youtube.com/watch?v=7S_tz1z_5bA', 'https://www.youtube.com/watch?v=ztHopE5Wnpc', 'https://www.youtube.com/watch?v=qw--VYLpxG4'],
+    5: ['https://www.youtube.com/watch?v=-MTSQjw5DrM', 'https://www.youtube.com/watch?v=0sOvCWFmrtA', 'https://www.youtube.com/watch?v=HXV3zeQKqGY'],
+    6: ['https://www.youtube.com/watch?v=_ZvnD73m40o', 'https://www.youtube.com/watch?v=lG7Uxts9SXs', 'https://www.youtube.com/watch?v=7eh4d6sabA0'],
+    7: ['https://www.youtube.com/watch?v=vmEHCJofslg', 'https://www.youtube.com/watch?v=r-uOLxNrNk8', 'https://www.youtube.com/watch?v=pqNCD_5r0IU'],
+    8: ['https://www.youtube.com/watch?v=RGOj5yH7evk', 'https://www.youtube.com/watch?v=R8_veQiYBjI', 'https://www.youtube.com/watch?v=8hly31xKli0'],
+    9: ['https://www.youtube.com/watch?v=HAnw168huqA', 'https://www.youtube.com/watch?v=PuZw3PEECIU', 'https://www.youtube.com/watch?v=dRqN4BuhCHU'],
+    10: ['https://www.youtube.com/watch?v=7eh4d6sabA0', 'https://www.youtube.com/watch?v=fqMOX6JJhGo', 'https://www.youtube.com/watch?v=0sOvCWFmrtA'],
+  };
   const courses = [
     { id: 1, title: 'Python Programming Foundations', category: 'Programming', level: 'Beginner', instructor: 'Prof. Anirudh Rao', duration: '8 hours', price: 0, is_free: true, description: 'Master Python syntax, functions, collections, file handling, and problem-solving patterns.', skills_taught: ['Python', 'Data Structures', 'Problem Solving'], rating: 4.8, enrolled_count: 420 },
     { id: 2, title: 'Modern React & TypeScript Bootcamp', category: 'Web Development', level: 'Intermediate', instructor: 'Kavya Menon', duration: '12 hours', price: 399, is_free: false, description: 'Build production-grade component architectures, hooks, state management, and REST API integrations.', skills_taught: ['React', 'TypeScript', 'API Integration', 'Tailwind CSS'], rating: 4.9, enrolled_count: 315 },
@@ -37,47 +49,54 @@ function createInitialDB(): StandaloneDB {
     { id: 8, title: 'Git, GitHub & Collaborative Engineering', category: 'Programming', level: 'Beginner', instructor: 'Arjun Nair', duration: '4 hours', price: 0, is_free: true, description: 'Master branching, pull requests, code reviews, and conflict resolution.', skills_taught: ['Git', 'GitHub', 'CI/CD'], rating: 4.8, enrolled_count: 480 },
     { id: 9, title: 'Technical Communication & Interview Storytelling', category: 'Communication Skills', level: 'Beginner', instructor: 'Nandini Bose', duration: '5 hours', price: 0, is_free: true, description: 'Structure behavioral STAR answers and present system design decisions clearly.', skills_taught: ['Communication', 'STAR Method'], rating: 4.8, enrolled_count: 340 },
     { id: 10, title: 'Machine Learning Systems & Deployment', category: 'Artificial Intelligence', level: 'Advanced', instructor: 'Dr. Vivek Sharma', duration: '16 hours', price: 799, is_free: false, description: 'Package trained models behind fast APIs and deploy reliable inference pipelines.', skills_taught: ['Machine Learning', 'FastAPI', 'Docker'], rating: 4.9, enrolled_count: 175 },
-  ].map((c) => ({
-    ...c,
-    modules: [
-      {
-        id: 1,
-        title: `Module 1: Core Concepts of ${c.title.split(' ')[0]}`,
-        duration: '45 min',
-        video_title: `Video Walkthrough: ${c.title} Overview`,
-        reading: `Structured study guide covering core principles and setup checklist for ${c.title}.`,
-        quiz: {
-          question: `Which practice best reinforces long-term mastery in ${c.category}?`,
-          options: ['Memorizing syntax without coding', 'Building small applied projects and verifying outputs', 'Skipping fundamentals', 'Avoiding debugging'],
-          correct: 1,
+  ].map((c) => {
+    const vids = courseVideos[c.id] || [];
+    return {
+      ...c,
+      video_url: vids[0] || '',
+      modules: [
+        {
+          id: 1,
+          title: `Module 1: Core Concepts of ${c.title.split(' ')[0]}`,
+          duration: '45 min',
+          video_title: `${c.title} — Part 1`,
+          video_url: vids[0] || '',
+          reading: `Structured study guide covering core principles and setup checklist for ${c.title}.`,
+          quiz: {
+            question: `Which practice best reinforces long-term mastery in ${c.category}?`,
+            options: ['Memorizing syntax without coding', 'Building small applied projects and verifying outputs', 'Skipping fundamentals', 'Avoiding debugging'],
+            correct: 1,
+          },
         },
-      },
-      {
-        id: 2,
-        title: 'Module 2: Practical Patterns & Architecture',
-        duration: '60 min',
-        video_title: 'Guided Demo: Real-World Implementation',
-        reading: `Hands-on walkthrough explaining clean code structure and validation in ${c.category}.`,
-        quiz: {
-          question: 'Why is modular design prioritized in industry software projects?',
-          options: ['It increases duplication', 'It improves maintainability, testing, and collaboration', 'It prevents version control', 'It disables error handling'],
-          correct: 1,
+        {
+          id: 2,
+          title: 'Module 2: Practical Patterns & Architecture',
+          duration: '60 min',
+          video_title: `${c.title} — Part 2`,
+          video_url: vids[1] || vids[0] || '',
+          reading: `Hands-on walkthrough explaining clean code structure and validation in ${c.category}.`,
+          quiz: {
+            question: 'Why is modular design prioritized in industry software projects?',
+            options: ['It increases duplication', 'It improves maintainability, testing, and collaboration', 'It prevents version control', 'It disables error handling'],
+            correct: 1,
+          },
         },
-      },
-      {
-        id: 3,
-        title: 'Module 3: Capstone Lab & Assessment',
-        duration: '55 min',
-        video_title: 'Capstone Review & Next Steps',
-        reading: 'Final review notes, interview questions, and portfolio presentation tips.',
-        quiz: {
-          question: 'What should accompany every completed portfolio project?',
-          options: ['Only screenshots', 'Clear README, setup steps, and problem-solution summary', 'Hardcoded credentials', 'Unverified claims'],
-          correct: 1,
+        {
+          id: 3,
+          title: 'Module 3: Capstone Lab & Assessment',
+          duration: '55 min',
+          video_title: `${c.title} — Capstone Review`,
+          video_url: vids[2] || vids[0] || '',
+          reading: 'Final review notes, interview questions, and portfolio presentation tips.',
+          quiz: {
+            question: 'What should accompany every completed portfolio project?',
+            options: ['Only screenshots', 'Clear README, setup steps, and problem-solution summary', 'Hardcoded credentials', 'Unverified claims'],
+            correct: 1,
+          },
         },
-      },
-    ],
-  }));
+      ],
+    };
+  });
 
   const projects = [
     { id: 1, title: 'Personal Portfolio Website', level: 'beginner', category: 'Web Development', estimated_duration: '1 week', required_skills: ['HTML', 'CSS', 'JavaScript', 'Responsive Design'], description: 'Design and deploy a responsive personal developer portfolio showcasing bio, skills, and projects.', learning_objectives: ['Semantic HTML5 structure', 'Responsive CSS Grid/Flexbox', 'Interactive project filter'], steps: ['Design wireframe & hero layout', 'Build responsive About & Skills sections', 'Add interactive project showcase cards', 'Implement contact form validation & deploy'] },
@@ -703,6 +722,33 @@ export async function handleOfflineRequest<T = any>(path: string, options: Reque
     return enr as T;
   }
 
+  if (rawPath.startsWith('/student/courses/') && rawPath.endsWith('/video-progress')) {
+    if (!currentUser) throw new Error('Not authenticated.');
+    const parts = rawPath.split('/');
+    const cid = Number(parts[3]);
+    const lid = Number(parts[5]);
+    let enr = db.enrollments.find((e) => e.user_id === currentUser.id && e.course_id === cid);
+    if (!enr) {
+      enr = { id: ++db.nextId, user_id: currentUser.id, course_id: cid, progress_percent: 0, completed_lessons: [], video_progress: {}, completed: false, certificate_code: null };
+      db.enrollments.push(enr);
+    }
+    enr.video_progress = enr.video_progress || {};
+    const dur = Math.max(Number(body.duration_seconds || 0), 0);
+    const watched = dur > 0 ? Math.min(Number(body.watched_seconds || 0), dur) : Number(body.watched_seconds || 0);
+    const pct = dur > 0 ? Math.min(100, Math.round((watched / dur) * 100)) : 0;
+    const prev = enr.video_progress[String(lid)] || {};
+    const maxPct = Math.max(prev.percent || 0, pct);
+    enr.video_progress[String(lid)] = {
+      watched_seconds: Math.round(watched * 10) / 10,
+      duration_seconds: Math.round(dur * 10) / 10,
+      percent: maxPct,
+      completed: Boolean(prev.completed) || maxPct >= 90,
+      updated_at: new Date().toISOString(),
+    };
+    saveDB(db);
+    return { lesson_id: lid, video_progress: enr.video_progress } as T;
+  }
+
   if (rawPath.startsWith('/student/courses/') && rawPath.includes('/lesson/')) {
     if (!currentUser) throw new Error('Not authenticated.');
     const parts = rawPath.split('/');
@@ -861,6 +907,25 @@ export async function handleOfflineRequest<T = any>(path: string, options: Reque
     }
     saveDB(db);
     return (t || {}) as T;
+  }
+  if (rawPath === '/admin/courses' && method === 'GET') {
+    return db.courses as T;
+  }
+  if (rawPath.startsWith('/admin/courses/') && rawPath.endsWith('/videos') && method === 'PUT') {
+    const cid = Number(rawPath.split('/')[3]);
+    const course = db.courses.find((c) => c.id === cid);
+    if (course) {
+      if (body.video_url !== undefined) course.video_url = body.video_url;
+      (body.modules || []).forEach((mu: any) => {
+        const mod = (course.modules || []).find((m: any) => m.id === mu.module_id);
+        if (mod) {
+          if (mu.video_url !== undefined) mod.video_url = mu.video_url;
+          if (mu.video_title) mod.video_title = mu.video_title;
+        }
+      });
+    }
+    saveDB(db);
+    return (course || {}) as T;
   }
   if (rawPath === '/admin/courses' && method === 'POST') {
     const c = { id: ++db.nextId, ...body, duration: '6 hours', instructor: 'SkillBridge Faculty', level: 'Beginner', rating: 4.8, enrolled_count: 1, modules: [] };

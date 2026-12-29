@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Award, BookOpen, CheckCircle2, Clock, PlayCircle, Star, X } from 'lucide-react';
 import { DashboardLayout } from '../../components/DashboardLayout';
+import { VideoPlayer } from '../../components/VideoPlayer';
 import { apiRequest } from '../../services/api';
 
 interface CourseModule {
@@ -8,12 +9,21 @@ interface CourseModule {
   title: string;
   duration: string;
   video_title: string;
+  video_url?: string;
   reading: string;
   quiz: {
     question: string;
     options: string[];
     correct: number;
   };
+}
+
+interface VideoProgressEntry {
+  watched_seconds: number;
+  duration_seconds: number;
+  percent: number;
+  completed: boolean;
+  updated_at?: string;
 }
 
 interface CourseItem {
@@ -26,6 +36,7 @@ interface CourseItem {
   price: number;
   is_free: boolean;
   description: string;
+  video_url?: string;
   skills_taught: string[];
   modules: CourseModule[];
   rating: number;
@@ -34,6 +45,7 @@ interface CourseItem {
     id: number;
     progress_percent: number;
     completed_lessons: number[];
+    video_progress?: Record<string, VideoProgressEntry>;
     quiz_score: number | null;
     completed: boolean;
     certificate_code: string | null;
@@ -66,14 +78,54 @@ export const LearningHubPage: React.FC = () => {
   }, [catFilter, priceFilter]);
 
   const handleEnrollOrOpen = async (c: CourseItem) => {
+    let target = c;
     if (!c.enrollment) {
       await apiRequest(`/student/courses/${c.id}/enroll`, { method: 'POST' });
-      await loadCourses();
+      const params = new URLSearchParams();
+      if (catFilter !== 'all') params.set('category', catFilter);
+      if (priceFilter !== 'all') params.set('price_filter', priceFilter);
+      const refreshed = await apiRequest<CourseItem[]>(`/student/courses?${params.toString()}`);
+      setCourses(refreshed);
+      target = refreshed.find((item) => item.id === c.id) || c;
     }
-    setActiveCourse(c);
+    setActiveCourse(target);
     setActiveModuleIdx(0);
     setQuizChoice(null);
     setQuizFeedback('');
+  };
+
+  const handleVideoProgress = async (
+    courseId: number,
+    lessonId: number,
+    watchedSeconds: number,
+    durationSeconds: number
+  ) => {
+    try {
+      const res = await apiRequest<{ video_progress: Record<string, VideoProgressEntry> }>(
+        `/student/courses/${courseId}/lesson/${lessonId}/video-progress`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            watched_seconds: watchedSeconds,
+            duration_seconds: durationSeconds,
+          }),
+        }
+      );
+      setCourses((prev) =>
+        prev.map((c) =>
+          c.id === courseId && c.enrollment
+            ? { ...c, enrollment: { ...c.enrollment, video_progress: res.video_progress } }
+            : c
+        )
+      );
+      setActiveCourse((prev) =>
+        prev && prev.id === courseId && prev.enrollment
+          ? { ...prev, enrollment: { ...prev.enrollment, video_progress: res.video_progress } }
+          : prev
+      );
+    } catch {
+      // keep playback uninterrupted if background sync fails
+    }
   };
 
   const handleCompleteModule = async (mod: CourseModule) => {
@@ -231,6 +283,7 @@ export const LearningHubPage: React.FC = () => {
               <div className="space-y-2 md:col-span-4">
                 {activeCourse.modules.map((m, idx) => {
                   const done = activeCourse.enrollment?.completed_lessons?.includes(m.id);
+                  const vp = activeCourse.enrollment?.video_progress?.[String(m.id)];
                   return (
                     <button
                       key={m.id}
@@ -239,14 +292,26 @@ export const LearningHubPage: React.FC = () => {
                         setQuizChoice(null);
                         setQuizFeedback('');
                       }}
-                      className={`flex w-full items-center justify-between rounded-xl border p-3 text-left text-xs ${
+                      className={`w-full rounded-xl border p-3 text-left text-xs transition ${
                         activeModuleIdx === idx
                           ? 'border-[#0D9488] bg-teal-50/70 font-semibold text-[#0D9488] dark:bg-teal-950/50'
                           : 'border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      <span className="line-clamp-2">{m.title}</span>
-                      {done && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="line-clamp-2">{m.title}</span>
+                        {done && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />}
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                        <span className="inline-flex items-center gap-1">
+                          <PlayCircle className="h-3 w-3" /> {m.duration}
+                        </span>
+                        {vp && vp.percent > 0 && (
+                          <span className="font-semibold text-[#0D9488] dark:text-[#22D3EE]">
+                            {vp.percent}% watched
+                          </span>
+                        )}
+                      </div>
                     </button>
                   );
                 })}
@@ -256,14 +321,21 @@ export const LearningHubPage: React.FC = () => {
                 <div className="space-y-4 md:col-span-8">
                   {(() => {
                     const mod = activeCourse.modules[activeModuleIdx];
+                    const vp = activeCourse.enrollment?.video_progress?.[String(mod.id)];
+                    const effectiveVideoUrl = mod.video_url || activeCourse.video_url || '';
                     return (
                       <>
-                        {/* Video Placeholder */}
-                        <div className="flex flex-col items-center justify-center rounded-2xl bg-[#101828] p-8 text-center text-white">
-                          <PlayCircle className="h-12 w-12 text-[#22D3EE]" />
-                          <p className="mt-2 text-sm font-bold">{mod.video_title}</p>
-                          <p className="mt-1 text-xs text-slate-400">Interactive Video Lesson Placeholder • {mod.duration}</p>
-                        </div>
+                        <VideoPlayer
+                          key={`${activeCourse.id}-${mod.id}-${effectiveVideoUrl}`}
+                          videoUrl={effectiveVideoUrl}
+                          title={mod.video_title || mod.title}
+                          durationLabel={mod.duration}
+                          initialTimeSeconds={vp?.watched_seconds || 0}
+                          savedPercent={vp?.percent || 0}
+                          onProgress={(watched, total) =>
+                            handleVideoProgress(activeCourse.id, mod.id, watched, total)
+                          }
+                        />
 
                         <div className="rounded-xl bg-[#F8FAFC] p-4 dark:bg-slate-800">
                           <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase text-[#0D9488]">

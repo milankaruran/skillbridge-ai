@@ -23,3 +23,21 @@ def run_migrations(engine: Engine) -> None:
                     conn.execute(
                         text("ALTER TABLE student_profiles ADD COLUMN availability VARCHAR(80) DEFAULT 'Weekends'")
                     )
+
+            course_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(courses)")).fetchall()
+            }
+            if course_cols and "video_url" not in course_cols:
+                conn.execute(
+                    text("ALTER TABLE courses ADD COLUMN video_url VARCHAR(500) DEFAULT ''")
+                )
+
+            enroll_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(enrollments)")).fetchall()
+            }
+            if enroll_cols and "video_progress" not in enroll_cols:
+                conn.execute(
+                    text("ALTER TABLE enrollments ADD COLUMN video_progress TEXT DEFAULT '{}'")
+                )

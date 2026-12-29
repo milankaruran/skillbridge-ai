@@ -112,7 +112,24 @@ class CourseCreateRequest(BaseModel):
     price: float = 0.0
     is_free: bool = True
     description: str
+    video_url: Optional[str] = ""
     skills_taught: List[str] = Field(default_factory=list)
+
+
+class ModuleVideoUpdateItem(BaseModel):
+    module_id: int
+    video_url: Optional[str] = ""
+    video_title: Optional[str] = None
+
+
+class CourseVideosUpdateRequest(BaseModel):
+    video_url: Optional[str] = None
+    modules: List[ModuleVideoUpdateItem] = Field(default_factory=list)
+
+
+class VideoProgressUpdateRequest(BaseModel):
+    watched_seconds: float = Field(ge=0)
+    duration_seconds: float = Field(ge=0)
 
 
 class ProjectCreateRequest(BaseModel):
